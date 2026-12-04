@@ -71,7 +71,11 @@ def synth(text, out_path, voice=None, style=None):
         raise SystemExit(f"❌ API 请求失败 HTTP {e.code}：{detail}{hint}")
     except urllib.error.URLError as e:
         raise SystemExit(f"❌ 网络错误：{e.reason}")
-    audio = base64.b64decode(d["choices"][0]["message"]["audio"]["data"])
+    try:
+        b64 = d["choices"][0]["message"]["audio"]["data"]
+    except (KeyError, IndexError, TypeError):
+        raise SystemExit(f"❌ API 返回缺少音频数据：{json.dumps(d, ensure_ascii=False)[:300]}")
+    audio = base64.b64decode(b64)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
     with open(out_path, "wb") as f:
         f.write(audio)
@@ -105,11 +109,15 @@ def play(path):
     if sys.platform == "win32":
         with wave.open(path) as w:
             dur = w.getnframes() / w.getframerate()
-        ps = ("$p = New-Object System.Media.SoundPlayer $args[0]; $p.Play(); "
+        # 通过环境变量传递路径：PowerShell -Command 会拼接后续参数而不是填充 $args[0]，
+        # 用环境变量可彻底避免空格/中文/引号等路径解析问题。
+        env = os.environ.copy()
+        env["MIMO_PLAY_WAV"] = path
+        ps = ("$p = New-Object System.Media.SoundPlayer $env:MIMO_PLAY_WAV; $p.Play(); "
               f"Start-Sleep -Seconds {int(dur) + 2}")
         subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps, path],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif platform.system() == "Darwin":
         subprocess.Popen(["afplay", path],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -119,10 +127,11 @@ def play(path):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def prune_old():
+def prune_old(keep=None):
     out_dir = OUT_DIR
     if not os.path.isdir(out_dir):
         return 0
+    keep_abs = os.path.normcase(os.path.abspath(keep)) if keep else None
     n = 0
     cutoff = time.time() - PRUNE_DAYS * 86400
     wavs = []
@@ -130,32 +139,36 @@ def prune_old():
         if not name.lower().endswith(".wav"):
             continue
         p = os.path.join(out_dir, name)
+        if keep_abs and os.path.normcase(os.path.abspath(p)) == keep_abs:
+            continue
         try:
-            if os.path.getmtime(p) < cutoff:
+            mtime = os.path.getmtime(p)
+            size = os.path.getsize(p)
+            if mtime < cutoff:
                 os.remove(p)
                 n += 1
             else:
-                wavs.append((os.path.getmtime(p), p))
+                wavs.append((mtime, size, p))
         except OSError:
             pass
     wavs.sort()
 
     def drop():
         nonlocal n
-        _, p = wavs.pop(0)
+        _, sz, p = wavs.pop(0)
         try:
             os.remove(p)
             n += 1
         except OSError:
             pass
+        return sz
 
     while len(wavs) > PRUNE_MAX_FILES:
         drop()
     limit = PRUNE_MAX_TOTAL_MB * 1024 * 1024
-    total = sum(os.path.getsize(p) for _, p in wavs)
+    total = sum(sz for _, sz, _ in wavs)
     while wavs and total > limit:
-        total -= os.path.getsize(wavs[0][1])
-        drop()
+        total -= drop()
     return n
 
 
@@ -185,7 +198,14 @@ def main():
         print(f"✅ 已清理 {n} 个旧音频" if n else "✅ 没有需要清理的旧音频")
         return
 
-    text = open(args.file, encoding="utf-8").read().strip() if args.file else " ".join(args.text).strip()
+    if args.file:
+        try:
+            with open(args.file, encoding="utf-8") as f:
+                text = f.read().strip()
+        except OSError as e:
+            raise SystemExit(f"❌ 无法读取文本文件 {args.file}：{e}")
+    else:
+        text = " ".join(args.text).strip()
     if not text:
         raise SystemExit("❌ 没有输入文本。用法：python tts.py \"文本\" -o out.wav")
 
@@ -195,7 +215,7 @@ def main():
     except ConfigError as e:
         raise SystemExit(str(e))
     print(f"✅ 已生成：{os.path.abspath(out)}（{dur:.1f} 秒）")
-    removed = prune_old()
+    removed = prune_old(keep=out)
     if removed:
         print(f"   （顺手清理了 {removed} 个旧音频）")
     if args.play:

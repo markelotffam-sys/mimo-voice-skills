@@ -47,8 +47,9 @@ def get_api_key():
     if key:
         return key
     cfg = _load_config_file()
-    if cfg.get("api_key", "").strip():
-        return cfg["api_key"].strip()
+    cfg_key = cfg.get("api_key")
+    if isinstance(cfg_key, str) and cfg_key.strip():
+        return cfg_key.strip()
     try:
         with open(KEY_FILE, encoding="utf-8") as f:
             key = f.read().strip()
@@ -67,8 +68,9 @@ def get_api_base():
     if base:
         return base.rstrip("/")
     cfg = _load_config_file()
-    if cfg.get("api_base", "").strip():
-        return cfg["api_base"].strip().rstrip("/")
+    cfg_base = cfg.get("api_base")
+    if isinstance(cfg_base, str) and cfg_base.strip():
+        return cfg_base.strip().rstrip("/")
     return DEFAULT_API_BASE
 
 

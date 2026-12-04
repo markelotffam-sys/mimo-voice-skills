@@ -14,11 +14,9 @@ import json
 import os
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import CONFIG_DIR, CONFIG_FILE, DEFAULT_API_BASE, KEY_FILE
+from config import CONFIG_DIR, CONFIG_FILE, KEY_FILE
 
 GATEWAYS = {
     "1": ("官方 API 网关（推荐）", "https://api.xiaomimimo.com/v1"),
@@ -140,10 +138,12 @@ def main():
             "Bash(py -3 ~/.claude/skills/mimo-voice/tts.py *)",
             "Bash(python3 ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
             "Bash(python ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
+            "Bash(py -3 ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
         ]
         added = [r for r in rules if r not in allow]
         if added:
             allow.extend(added)
+            os.makedirs(os.path.dirname(settings), exist_ok=True)
             with open(settings, "w", encoding="utf-8") as f:
                 json.dump(conf, f, ensure_ascii=False, indent=2)
             print(f"  ✅ 已写入 {len(added)} 条 allow 规则 → {settings}")
@@ -158,15 +158,23 @@ def main():
     if ans in ("y", "yes"):
         try:
             settings = os.path.expanduser("~/.claude/settings.json")
-            conf = json.load(open(settings, encoding="utf-8")) if os.path.exists(settings) else {}
+            if os.path.exists(settings):
+                with open(settings, encoding="utf-8") as f:
+                    conf = json.load(f)
+            else:
+                conf = {}
             hooks = conf.setdefault("hooks", {})
             sess = hooks.setdefault("SessionStart", [])
             # SessionStart 只在会话开始注入一次指令（进缓存前缀），比逐轮注入省 token
-            hook_cmd = ("python " if sys.platform == "win32" else "python3 ") + (
-                "~/.claude/skills/mimo-voice/voice_reply_hook.py")
+            if sys.platform == "win32":
+                hook_path = os.path.expanduser("~/.claude/skills/mimo-voice/voice_reply_hook.py")
+                hook_cmd = f'python "{hook_path}"'
+            else:
+                hook_cmd = "python3 ~/.claude/skills/mimo-voice/voice_reply_hook.py"
             if not any(h.get("command") == hook_cmd
                        for grp in sess for h in grp.get("hooks", [])):
                 sess.append({"hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}]})
+                os.makedirs(os.path.dirname(settings), exist_ok=True)
                 with open(settings, "w", encoding="utf-8") as f:
                     json.dump(conf, f, ensure_ascii=False, indent=2)
             os.makedirs(CONFIG_DIR, exist_ok=True)

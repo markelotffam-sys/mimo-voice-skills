@@ -6,7 +6,6 @@
 import json
 import os
 import platform
-import subprocess
 import wave
 
 from PIL import Image, ImageDraw, ImageFont
@@ -24,16 +23,34 @@ MUTED = (148, 163, 184)
 ACCENT = (86, 140, 255)      # 飞书蓝
 GOLD = (255, 203, 77)
 
-if platform.system() == "Darwin":
-    # macOS：优先苹方，旧系统回退华文黑体
-    F_BOLD = "/System/Library/Fonts/PingFang.ttc"
-    F_REG = "/System/Library/Fonts/PingFang.ttc"
-    if not os.path.exists(F_BOLD):
-        F_BOLD = "/System/Library/Fonts/STHeiti Medium.ttc"
-        F_REG = "/System/Library/Fonts/STHeiti Light.ttc"
-else:
-    F_BOLD = "C:/Windows/Fonts/msyhbd.ttc"
-    F_REG = "C:/Windows/Fonts/msyh.ttc"
+def _pick_fonts():
+    sys_name = platform.system()
+    if sys_name == "Darwin":
+        candidates = [
+            ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/PingFang.ttc"),
+            ("/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/STHeiti Light.ttc"),
+        ]
+    elif sys_name == "Windows":
+        candidates = [
+            ("C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc"),
+            ("C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simsun.ttc"),
+        ]
+    else:
+        candidates = [
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+             "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+            ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+             "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
+        ]
+    for bold_p, reg_p in candidates:
+        if os.path.exists(bold_p) and os.path.exists(reg_p):
+            return bold_p, reg_p
+    return candidates[0]
+
+
+F_BOLD, F_REG = _pick_fonts()
 
 font_cache = {}
 def font(path, size):
@@ -132,15 +149,17 @@ def _api_conf():
     key = os.environ.get("MIMO_API_KEY", "").strip()
     cfg = {}
     try:
-        cfg = json.load(open(os.path.expanduser("~/.config/mimo-tts/config.json"), encoding="utf-8"))
+        with open(os.path.expanduser("~/.config/mimo-tts/config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
     except Exception:
         pass
-    base = base or str(cfg.get("api_base", "")).strip().rstrip("/") or "https://api.xiaomimimo.com/v1"
+    base = base or str(cfg.get("api_base") or "").strip().rstrip("/") or "https://api.xiaomimimo.com/v1"
     if not key:
-        key = str(cfg.get("api_key", "")).strip()
+        key = str(cfg.get("api_key") or "").strip()
     if not key:
         try:
-            key = open(os.path.expanduser("~/.config/mimo-tts/mimo_key.txt"), encoding="utf-8").read().strip()
+            with open(os.path.expanduser("~/.config/mimo-tts/mimo_key.txt"), encoding="utf-8") as f:
+                key = f.read().strip()
         except OSError:
             key = ""
     if not key:
@@ -192,6 +211,9 @@ def render_frame(scene, t, gtime, gtotal):
     def A(appear):
         return (t - appear) / 0.45
 
+    def clamp01(v):
+        return max(0.0, min(1.0, v))
+
     if kind == "title":
         for appear, (k, txt) in scene["items"]:
             a = A(appear)
@@ -207,7 +229,8 @@ def render_frame(scene, t, gtime, gtotal):
             a = A(appear)
             if k == "h":
                 fade_text(draw, (160, 160), txt, font(F_BOLD, 72), FG, a)
-                draw.line([160, 280, 160 + int(320 * min(1, a)), 280], fill=ACCENT, width=6)
+                if a > 0:
+                    draw.line([160, 280, 160 + int(320 * clamp01(a)), 280], fill=ACCENT, width=6)
             elif k == "li":
                 fade_text(draw, (200, 380 + scene["items"].index((appear, (k, txt))) * 130),
                           "•", font(F_BOLD, 48), ACCENT, a)
@@ -254,7 +277,9 @@ def render_frame(scene, t, gtime, gtotal):
         num, name = scene["num"], scene["name"]
         fade_text(draw, (160, 130), num, font(F_BOLD, 150), ACCENT, A(0.1))
         fade_text(draw, (420, 190), name, font(F_BOLD, 88), FG, A(0.25))
-        draw.line([160, 330, 160 + int(1500 * min(1, A(0.5))), 330], fill=PANEL, width=5)
+        la_line = clamp01(A(0.5))
+        if la_line > 0:
+            draw.line([160, 330, 160 + int(1500 * la_line), 330], fill=PANEL, width=5)
         for i, (appear, (k, txt)) in enumerate(scene["items"]):
             a = A(appear)
             y = 430 + i * 130
@@ -274,7 +299,8 @@ def render_frame(scene, t, gtime, gtotal):
             a = A(appear)
             if k == "h":
                 fade_text(draw, (160, 160), txt, font(F_BOLD, 72), FG, a)
-                draw.line([160, 280, 160 + int(320 * min(1, a)), 280], fill=ACCENT, width=6)
+                if a > 0:
+                    draw.line([160, 280, 160 + int(320 * clamp01(a)), 280], fill=ACCENT, width=6)
             elif k == "li":
                 fade_text(draw, (220, 370), "•", font(F_BOLD, 52), ACCENT, a)
                 fade_text(draw, (300, 374), txt, font(F_REG, 48), FG, a)
@@ -320,6 +346,13 @@ def main():
     gtotal = sum(x[0] for x in scene_info) / FPS
 
     print("== 2/3 渲染帧 ==")
+    # 清理旧残留帧，避免缩短视频时长后旧尾部 PNG 混入新 MP4
+    for old_name in os.listdir(FRAME_DIR):
+        if old_name.lower().endswith(".png"):
+            try:
+                os.remove(os.path.join(FRAME_DIR, old_name))
+            except OSError:
+                pass
     frame_idx = 0
     for i, (n_frames, wav, lead, d) in enumerate(scene_info):
         sc = SCENES[i]
@@ -360,6 +393,7 @@ def main():
             w.writeframes(data + b"\x00\x00" * int(p.framerate * need))
 
     print(f"DONE frames={frame_idx} total={gtotal:.2f}s")
+    print("提示：ffmpeg 合成 MP4 并确认成片无误后，请及时删除 frames/ 目录及临时 scene_*.wav 以释放磁盘空间。")
 
 if __name__ == "__main__":
     main()

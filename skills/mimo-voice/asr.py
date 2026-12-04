@@ -31,9 +31,22 @@ OUT_DIR = os.path.expanduser("~/tts-output")
 LAST_TXT = os.path.join(OUT_DIR, "asr_last.txt")
 
 
+class DialogLaunchError(RuntimeError):
+    """系统停止对话框未能正常弹出（区别于麦克风/录音设备错误）。"""
+
+
 def transcribe(wav_path, lang="zh"):
-    audio = base64.b64encode(open(wav_path, "rb").read()).decode()
-    mime = "audio/mpeg" if str(wav_path).lower().endswith(".mp3") else "audio/wav"  # 别把 mp3 硬标成 wav
+    with open(wav_path, "rb") as f:
+        audio = base64.b64encode(f.read()).decode()
+    ext = os.path.splitext(str(wav_path).lower())[1]
+    mime = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+    }.get(ext, "audio/wav")
     body = {
         "model": MODEL,
         "messages": [{"role": "user", "content": [
@@ -55,7 +68,11 @@ def transcribe(wav_path, lang="zh"):
         raise RuntimeError(f"API HTTP {e.code}：{detail}{hint}")
     except urllib.error.URLError as e:
         raise RuntimeError(f"网络错误：{e.reason}")
-    return d["choices"][0]["message"]["content"].strip()
+    try:
+        content = d["choices"][0]["message"].get("content")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise RuntimeError(f"API 返回异常：{json.dumps(d, ensure_ascii=False)[:300]}")
+    return (content or "").strip()
 
 
 def save_wav(frames, samplerate, path):
@@ -128,7 +145,7 @@ $form.ShowDialog() | Out-Null
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout + 30)
         if r.returncode != 0:
             # 对话框根本没弹出来（脚本/环境问题）→ 抛错走兜底，别让录音失控
-            raise RuntimeError("WinForms 对话框启动失败")
+            raise DialogLaunchError("WinForms 对话框启动失败")
     finally:
         try:
             os.remove(ps1)
@@ -156,11 +173,13 @@ def record_dialog(path, samplerate=16000):
         if sys.platform == "win32":
             _stop_dialog_win()
         else:
-            subprocess.run(
+            r = subprocess.run(
                 ["osascript", "-e",
                  'display dialog "正在录音…\n说完点「停止录音」" with title "MiMo 听写" '
                  'buttons {"停止录音"} default button 1 giving up after 300'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=320)
+            if r.returncode != 0:
+                raise DialogLaunchError("macOS osascript 对话框启动失败")
     except subprocess.TimeoutExpired:
         pass
     finally:
@@ -184,11 +203,13 @@ def record_until_enter(path, samplerate=16000):
     print("⏹ 录音结束", flush=True)
 
 
-def finish(wav_path, lang):
+def finish(wav_path, lang, exit_on_error=True):
+    failed = False
     try:
         text = transcribe(wav_path, lang)
     except Exception as e:
         text = f"ERROR: {e}"
+        failed = True
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(LAST_TXT, "w", encoding="utf-8") as f:
         f.write(text)
@@ -201,6 +222,8 @@ def finish(wav_path, lang):
     except Exception:
         pass
     print(text)
+    if failed and exit_on_error:
+        raise SystemExit(1)
     return text
 
 
@@ -218,7 +241,7 @@ def main():
         wav = os.path.join(OUT_DIR, f"asr_{time.strftime('%Y%m%d_%H%M%S')}.wav")
         try:
             record_until_enter(wav)
-            finish(wav, args.lang)
+            finish(wav, args.lang, exit_on_error=False)
         except Exception as e:
             with open(LAST_TXT, "w", encoding="utf-8") as f:
                 f.write(f"ERROR: {e}")
@@ -229,7 +252,9 @@ def main():
         finish(args.file, args.lang)
         return
 
-    if args.seconds:
+    if args.seconds is not None:
+        if args.seconds <= 0:
+            raise SystemExit("❌ --seconds 必须为正整数（如 --seconds 8）")
         wav = os.path.join(OUT_DIR, f"asr_{time.strftime('%Y%m%d_%H%M%S')}.wav")
         record_timed(args.seconds, wav)
         finish(wav, args.lang)
@@ -244,11 +269,11 @@ def main():
             record_dialog(wav)
         except SystemExit:
             raise
-        except Exception as e:
+        except DialogLaunchError as e:
             if sys.platform == "win32":
                 # 兜底：旧控制台窗口 + 回车（体验不一致但可靠）
                 script = os.path.abspath(__file__)
-                subprocess.Popen(
+                proc = subprocess.Popen(
                     [sys.executable, script, "--_child", "--lang", args.lang],
                     creationflags=subprocess.CREATE_NEW_CONSOLE)
                 print(f"🎙 对话框启动失败（{e}），已回退控制台窗口；说完按回车…", flush=True)
@@ -256,13 +281,21 @@ def main():
                 while time.time() < deadline:
                     if os.path.exists(LAST_TXT):
                         time.sleep(0.3)
-                        print(open(LAST_TXT, encoding="utf-8").read())
+                        with open(LAST_TXT, encoding="utf-8") as f:
+                            out_txt = f.read()
+                        print(out_txt)
+                        if out_txt.startswith("ERROR:"):
+                            raise SystemExit(1)
                         return
+                    if proc.poll() is not None:
+                        raise SystemExit("❌ 录音控制台窗口已提前关闭，未完成录音")
                     time.sleep(0.5)
                 raise SystemExit("❌ 等待录音窗口超时（5 分钟）")
             raise SystemExit(
                 f"❌ 弹窗录音失败：{e}\n"
                 "   请改用定时模式：python3 asr.py --seconds 8")
+        except Exception as e:
+            raise SystemExit(f"❌ 录音失败：{e}\n   请检查麦克风权限或改用 --seconds 8 测试")
         finish(wav, args.lang)
         return
 
