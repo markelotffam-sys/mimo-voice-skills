@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""飞书跨租户文档誊写工具 - B站介绍视频生成器
-输出: frames/ 逐帧PNG + narration.wav + 时长信息
-然后由 ffmpeg 合成 MP4。
+"""代码渲染介绍视频生成器模板（Pillow 画帧 + MiMo TTS 旁白）
+复制本模板后，替换下方 SCENES 中的标题、要点、步骤与旁白即可生成新视频。
+输出: frames/ 逐帧PNG + narration.wav + 时长信息，再由 ffmpeg 合成 MP4。
 """
 import json
 import os
@@ -63,75 +63,59 @@ def mix(c1, c2, t):
     t = max(0.0, min(1.0, t))
     return tuple(int(a + (b - a) * t) for a, b in zip(c1, c2))
 
-# ---------------- 场景定义 ----------------
+# ---------------- 场景定义（复制后替换为你的主题与旁白） ----------------
 # appear: 该元素在场景内第几秒开始淡入
 SCENES = [
     dict(kind="title", dur_extra=1.2,
-         narration="飞书跨租户文档誊写工具。把飞书文档从一个租户完整誊写到另一个租户，尽可能保留内容与格式。",
+         narration="这里放你的项目主标题与一句话简介，控制在十到二十五字。",
          items=[
-            (0.3, ("title", "飞书跨租户文档誊写工具")),
-            (1.1, ("sub", "Feishu Cross-Tenant Document Copy")),
-            (1.9, ("ask", "把文档从一个租户完整誊写到另一个租户")),
+            (0.3, ("title", "你的项目名称")),
+            (1.1, ("sub", "Project Subtitle / Tagline")),
+            (1.9, ("ask", "一句话说明它解决什么问题")),
          ]),
     dict(kind="problem",
-         narration="跨租户复制的难点在于：图片和附件依赖资源令牌，在另一个租户里无法访问，直接复制容易丢失格式和资源。",
+         narration="说明用户当前遇到的痛点，两到三条短句讲清楚为什么需要这个工具。",
          items=[
-            (0.3, ("h", "跨租户复制的难点")),
-            (1.2, ("li", "图片、附件依赖资源 token")),
-            (2.6, ("li", "跨租户时 token 失效，目标租户无法访问")),
-            (4.2, ("root", "结果：直接复制 → 格式丢失、资源丢失")),
+            (0.3, ("h", "痛点与背景")),
+            (1.2, ("li", "现状痛点一：手动操作繁琐易出错")),
+            (2.6, ("li", "现状痛点二：跨环境兼容问题多")),
+            (4.2, ("root", "结论：需要一套自动化、可校验的流程")),
          ]),
     dict(kind="pipeline",
-         narration="工具的原理是：不复制文档本身，而是把内容取出来，在目标租户重新构建。分四步：导出、清洗、写入、校验。",
+         narration="概括整体工作流：分四步依次执行，每一步都有校验。",
          items=[
-            (0.3, ("h", "核心原理")),
-            (1.0, ("slogan", "不复制文档本身 —— 取出内容，在目标租户重新构建")),
+            (0.3, ("h", "核心流程")),
+            (1.0, ("slogan", "把复杂流程拆成清晰可控的四个阶段")),
             (2.6, ("pipe", None)),
          ]),
-    dict(kind="step", num="01", name="导出",
-         narration="第一步，导出。调用飞书开放接口，把文档内容转成通用格式；图片和附件下载到本地，绕开跨租户的令牌失效；画板自动导出为图片。",
+    dict(kind="step", num="01", name="步骤一",
+         narration="介绍第一步做什么，以及关键设计亮点。",
          items=[
-            (0.8, ("li", "调用飞书开放接口，文档内容 → 通用 XML")),
-            (2.2, ("li", "图片、附件下载到本地，绕开跨租户 token 失效")),
-            (3.8, ("li", "画板自动导出为图片")),
+            (0.8, ("li", "要点 1：输入解析与预处理")),
+            (2.2, ("li", "要点 2：自动处理常见边界情况")),
+            (3.8, ("li", "要点 3：输出标准化中间产物")),
          ]),
-    dict(kind="step", num="02", name="清洗",
-         narration="第二步，清洗。修复服务端可能静默丢块的结构问题，把无法复制的资源替换为占位符，并立刻自校验。",
+    dict(kind="step", num="02", name="步骤二",
+         narration="介绍第二步如何验证或执行核心操作。",
          items=[
-            (0.8, ("li", "修复服务端会「静默丢块」的结构问题")),
-            (2.2, ("li", "无法复制的资源替换为占位符")),
-            (3.6, ("li", "导出即自校验，不通过就报错")),
-         ]),
-    dict(kind="step", num="03", name="写入",
-         narration="第三步，写入。按每批六千字符分批写入目标文档，避免单次请求过大导致丢块；标题单独通过底层接口设置。",
-         items=[
-            (0.8, ("li", "按 6000 字符 / 120 块 分批写入")),
-            (2.2, ("li", "避免单请求过大 → 服务端静默丢块")),
-            (3.6, ("li", "标题单独走底层 API 设置")),
-         ]),
-    dict(kind="step", num="04", name="校验",
-         narration="第四步，校验。比对源文档和目标文档的纯文本长度，差值为零，说明内容一个不少。",
-         items=[
-            (0.8, ("li", "比对源 / 目标 纯文本长度")),
-            (2.2, ("li", "差值 = 0　→　内容一个不少")),
-            (3.6, ("check", "实测：319 / 319 一致")),
+            (0.8, ("li", "要点 1：自动校验结果完整性")),
+            (2.2, ("li", "要点 2：失败立刻报错，不静默")),
+            (3.6, ("check", "校验通过：0 误差")),
          ]),
     dict(kind="usage",
-         narration="使用方法：装好 Python 和命令行工具，完成认证后，依次运行三个脚本，导出、写入、设置标题。Windows 和 Mac 都能用。",
+         narration="展示最简安装与运行命令，让观众一眼看懂怎么上手。",
          items=[
-            (0.3, ("h", "怎么用")),
-            (1.0, ("li", "安装 Python 与 lark-cli，完成认证")),
-            (2.4, ("cmd", "python check-env.py")),
-            (3.4, ("cmd", "python lark_doc_export.py  源文档URL  ./output")),
-            (4.4, ("cmd", "python lark_doc_write.py  目标文档URL  ./output/content.xml")),
-            (5.4, ("cmd", "python lark_doc_set_title.py  文档ID  @./output/title.txt")),
+            (0.3, ("h", "快速上手")),
+            (1.0, ("li", "安装依赖后，按顺序运行以下命令")),
+            (2.4, ("cmd", "python step1.py <输入>")),
+            (3.6, ("cmd", "python step2.py <输出>")),
          ]),
     dict(kind="end", dur_extra=1.6,
-         narration="完整代码和使用说明都在 GitHub，搜索 feishu cross tenant copy，欢迎 Star 支持。",
+         narration="完整代码与文档都在仓库中，欢迎试用和反馈。",
          items=[
-            (0.3, ("title", "飞书跨租户文档誊写工具")),
-            (1.2, ("sub", "Windows / macOS 通用　·　纯命令行工具")),
-            (2.2, ("url", "github.com/your-name/your-repo")),
+            (0.3, ("title", "你的项目名称")),
+            (1.2, ("sub", "Windows / macOS 通用")),
+            (2.2, ("url", "github.com/<owner>/<repo>")),
             (3.4, ("star", "欢迎 Star 支持 ★")),
          ]),
 ]
@@ -368,10 +352,13 @@ def main():
     print("== 3/3 合成旁白音轨 ==")
     with wave.open(scene_info[0][1], "rb") as w0:
         params = w0.getparams()
+    frame_unit = b"\x00" * (params.sampwidth * params.nchannels)
     out_wav = os.path.join(ROOT, "narration.wav")
     with wave.open(out_wav, "wb") as out:
-        out.setparams(params)
-        silence = b"\x00\x00" * int(params.framerate * 0.35)  # 16bit mono
+        out.setnchannels(params.nchannels)
+        out.setsampwidth(params.sampwidth)
+        out.setframerate(params.framerate)
+        silence = frame_unit * int(params.framerate * 0.35)
         for i, (n_frames, wav, lead, d) in enumerate(scene_info):
             scene_len = n_frames / FPS
             out.writeframes(silence)
@@ -379,7 +366,7 @@ def main():
                 out.writeframes(w.readframes(w.getnframes()))
             used = 0.35 + d
             pad_s = scene_len - used
-            out.writeframes(b"\x00\x00" * int(params.framerate * max(0, pad_s)))
+            out.writeframes(frame_unit * int(params.framerate * max(0, pad_s)))
     # 补齐总长
     with wave.open(out_wav, "rb") as w:
         got = w.getnframes() / w.getframerate()
@@ -388,9 +375,12 @@ def main():
         with wave.open(out_wav, "rb") as w:
             p = w.getparams()
             data = w.readframes(w.getnframes())
+        unit = b"\x00" * (p.sampwidth * p.nchannels)
         with wave.open(out_wav, "wb") as w:
-            w.setparams(p)
-            w.writeframes(data + b"\x00\x00" * int(p.framerate * need))
+            w.setnchannels(p.nchannels)
+            w.setsampwidth(p.sampwidth)
+            w.setframerate(p.framerate)
+            w.writeframes(data + unit * int(p.framerate * need))
 
     print(f"DONE frames={frame_idx} total={gtotal:.2f}s")
     print("提示：ffmpeg 合成 MP4 并确认成片无误后，请及时删除 frames/ 目录及临时 scene_*.wav 以释放磁盘空间。")

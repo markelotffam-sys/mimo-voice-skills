@@ -123,8 +123,11 @@ def play(path):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     else:
-        subprocess.Popen(["aplay", "-q", path],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if shutil.which("aplay"):
+            subprocess.Popen(["aplay", "-q", path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            print("⚠️ 未找到 ffplay/aplay：wav 已生成但无法自动播放，请安装 ffmpeg 后重试", file=sys.stderr)
 
 
 def prune_old(keep=None):
@@ -209,7 +212,8 @@ def main():
     if not text:
         raise SystemExit("❌ 没有输入文本。用法：python tts.py \"文本\" -o out.wav")
 
-    out = args.output or os.path.join(OUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.wav")
+    ms = int(time.time() * 1000) % 1000
+    out = args.output or os.path.join(OUT_DIR, f"tts_{time.strftime('%Y%m%d_%H%M%S')}_{ms:03d}.wav")
     try:
         dur = synth(text, out, voice=args.voice, style=args.style)
     except ConfigError as e:

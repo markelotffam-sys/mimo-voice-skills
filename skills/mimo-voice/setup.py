@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import CONFIG_DIR, CONFIG_FILE, KEY_FILE
+from config import CONFIG_DIR, CONFIG_FILE, ConfigError, KEY_FILE, get_api_key
 
 GATEWAYS = {
     "1": ("官方 API 网关（推荐）", "https://api.xiaomimimo.com/v1"),
@@ -59,20 +59,22 @@ def main():
     import platform as plat
     if shutil.which("ffplay") or plat.system() == "Darwin" or shutil.which("afplay"):
         print("  ✅ 播放器可用（ffplay/afplay）")
+    elif sys.platform == "win32":
+        print("  ✅ 未找到 ffplay，将使用 Windows 内置 SoundPlayer 兜底播放")
+        print("     （可选安装 ffmpeg 获得更佳兼容：winget install Gyan.FFmpeg）")
     else:
-        print("  ⚠️ 未找到 ffplay：仍可生成 wav 文件，但自动播放不可用")
-        print("     安装 ffmpeg 后恢复（Mac: brew install ffmpeg；Windows: winget install Gyan.FFmpeg）")
+        print("  ⚠️ 未找到 ffplay：仍可生成 wav 文件，但自动播放依赖 aplay 或 ffmpeg")
+        print("     安装 ffmpeg 后恢复（Mac: brew install ffmpeg；Linux: sudo apt install ffmpeg）")
 
     step(4, "配置 API Key（仅保存到本机）")
     print("  Key 获取：platform.xiaomimimo.com 控制台创建（详见 README）")
     existing = ""
     try:
-        with open(KEY_FILE, encoding="utf-8") as f:
-            existing = f.read().strip()
-    except OSError:
+        existing = get_api_key()
+    except ConfigError:
         pass
     if existing:
-        print("  （已检测到已保存的 Key）直接回车保留原 Key，或输入新 Key 覆盖")
+        print("  （已检测到已有 API Key 配置）直接回车保留原 Key，或输入新 Key 覆盖")
     key = getpass.getpass("  请粘贴你的 API Key（输入不回显）: ").strip()
     if not key and existing:
         print("  ✅ 已保留原 Key")
@@ -136,6 +138,9 @@ def main():
             "Bash(python3 ~/.claude/skills/mimo-voice/tts.py *)",
             "Bash(python ~/.claude/skills/mimo-voice/tts.py *)",
             "Bash(py -3 ~/.claude/skills/mimo-voice/tts.py *)",
+            "Bash(python3 ~/.claude/skills/mimo-voice/asr.py *)",
+            "Bash(python ~/.claude/skills/mimo-voice/asr.py *)",
+            "Bash(py -3 ~/.claude/skills/mimo-voice/asr.py *)",
             "Bash(python3 ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
             "Bash(python ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
             "Bash(py -3 ~/.claude/skills/mimo-voice/voice_reply_switch.py *)",
@@ -187,12 +192,16 @@ def main():
         print("  已跳过；以后要开见 optional/voice-reply.md")
 
     print("\n" + "=" * 56)
-    print("  ✅ 配置完成！接下来安装 skill：")
-    print("  1. 把 skills/ 下的两个文件夹复制到 ~/.claude/skills/")
-    print("     cp -r skills/* ~/.claude/skills/")
-    print("  2. 重启 Claude Code（或新开会话）")
-    print("  3. 说「听」开始语音输入；说「读给我听」体验语音合成")
-    print("  4. 语音简报管理：voice_reply_switch.py on/off/status（详见 optional/voice-reply.md）")
+    print("  ✅ 配置完成！接下来：")
+    installed_dir = os.path.normcase(os.path.abspath(os.path.expanduser("~/.claude/skills/mimo-voice")))
+    if os.path.normcase(os.path.dirname(os.path.abspath(__file__))) != installed_dir:
+        print("  1. 若尚未复制 skill，请把 skills/ 下两个文件夹复制到 ~/.claude/skills/")
+        print("     cp -r skills/* ~/.claude/skills/")
+        print("  2. 重启 Claude Code（或新开会话）")
+    else:
+        print("  1. 重启 Claude Code（或新开会话）即可生效")
+    print("  • 说「听」开始语音输入；说「读给我听」体验语音合成")
+    print("  • 语音简报管理：voice_reply_switch.py on/off/status（详见 optional/voice-reply.md）")
     print("=" * 56)
 
 
