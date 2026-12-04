@@ -73,7 +73,8 @@ class TestTtsFixes(unittest.TestCase):
         env = os.environ.copy()
         env["MIMO_PLAY_WAV"] = target
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "Write-Output $env:MIMO_PLAY_WAV"],
+            ["powershell", "-NoProfile", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output $env:MIMO_PLAY_WAV"],
             env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(r.returncode, 0)

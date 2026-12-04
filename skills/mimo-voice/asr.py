@@ -177,9 +177,13 @@ def record_dialog(path, samplerate=16000):
                 ["osascript", "-e",
                  'display dialog "正在录音…\n说完点「停止录音」" with title "MiMo 听写" '
                  'buttons {"停止录音"} default button 1 giving up after 300'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=320)
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=320)
             if r.returncode != 0:
-                raise DialogLaunchError("macOS osascript 对话框启动失败")
+                err = (r.stderr or b"").decode("utf-8", "replace")
+                # 用户关窗 / 按 Esc 时 osascript 返回 -128「User canceled」，
+                # 这是正常的停止信号，不能当成弹窗启动失败。
+                if "-128" not in err and "User canceled" not in err:
+                    raise DialogLaunchError(f"macOS osascript 对话框启动失败：{err.strip()[:200]}")
     except subprocess.TimeoutExpired:
         pass
     finally:
