@@ -107,6 +107,7 @@ def main():
         except (OSError, json.JSONDecodeError):
             cfg = {}
     cfg["api_base"] = base  # 合并更新，保留 style/voice 等既有偏好
+    os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     print(f"  ✅ 网关已保存：{base}")
