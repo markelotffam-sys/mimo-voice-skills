@@ -53,7 +53,7 @@ python3 ~/.claude/skills/mimo-voice/setup.py
 
 ## 可选：语音简报
 
-开启后 AI 每轮回答附带 ≤15 秒语音总结。默认关闭，`setup.py` 第 8 步可一键开启，或见 [optional/voice-reply.md](optional/voice-reply.md)。
+开启后 AI 每轮回答附带语音总结（时长不限）。默认关闭，`setup.py` 第 8 步可一键开启，或见 [optional/voice-reply.md](optional/voice-reply.md)。播报走 `speak_bg.py`（后台拉起、0.1 秒返回不卡回合）；`voice_stop_guard.py` 收尾守卫（Stop 钩子）发现本轮没真出声会提示补播。
 
 > 实现为 SessionStart 会话级钩子：指令只在会话开始注入一次（进缓存前缀，每轮 token 开销≈0）；开关切换**下次会话生效**。
 
