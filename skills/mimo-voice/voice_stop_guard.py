@@ -543,6 +543,7 @@ def _has_text_arg(rest):
     带引号的参数是字面文本：`"#1 完成"`、`">90% 通过"` 都是摘要，不按注释/重定向剔。
     没引号的：重定向符与其目标成对跳过（`2> /dev/null` 的目标不是摘要），`#` 开头是注释。
     纯选项（`--`、`-v`）不是摘要：speak_bg 收到 `--` 剥掉后是空文本、静默退出。"""
+    first = True  # 首个有效位置（跳过空白/重定向/注释后）
     i = 0
     while i < len(rest):
         t, raw = rest[i]
@@ -561,6 +562,14 @@ def _has_text_arg(rest):
             if t.startswith("#"):
                 i += 1
                 continue
+        # 首个有效位置是裸 --file 即「文件模式」（Neon 复审8）：`--file -summary` 里
+        # -summary 是文件名（形状同 _PURE_OPT）会被当纯选项跳过、误判没播催补，与
+        # speak_bg 实播相撞双音轨。后续有任何非空参数就算真播报（文件成不成由
+        # speak_bg 退码 + _voice_succeeded 把关）；判定不看引号——speak_bg 的
+        # --file 分支看的是去引号 argv，引号包住的 --file 同样进文件模式
+        if first and t == "--file":
+            return any((pair[0] or "").strip() for pair in rest[i + 1:])
+        first = False
         if _PURE_OPT.match(t):
             i += 1
             continue

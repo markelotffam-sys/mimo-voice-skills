@@ -81,6 +81,13 @@ def main():
     # import 本模块不再顺带执行开关逻辑/未知子命令 sys.exit(1)（潜伏问题，测试
     # 全走子进程不受影响，但别让 import 侧效应埋着）
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if len(sys.argv) > 2:
+        # 多余参数显式报错（Neon 复审9）：`status off`/`on off` 旧版静默丢 argv[2:]
+        # 退 0，用户输错命令毫无察觉
+        print(f"❌ 一次只接受一个命令，多余的参数被拒绝：{' '.join(sys.argv[2:])}\n"
+              f"   用法：{sys.argv[0] if len(sys.argv) > 0 else 'voice_reply_switch.py'} "
+              "on|off|toggle|status", file=sys.stderr)
+        return 1
     if cmd == "on":
         try:
             _touch_flag()

@@ -97,8 +97,12 @@ class TestTtsFixes(unittest.TestCase):
 class TestAsrFixes(unittest.TestCase):
     def test_finish_exits_nonzero_on_transcribe_error(self):
         with tempfile.TemporaryDirectory() as td:
+            # tts.OUT_DIR / asr.ASR_LAST 也要 patch（Neon 复审10）：finish() 会调
+            # tts.prune_old() 清理真实 ~/tts-output/，缺 patch 时单测有真实目录副作用
             with mock.patch.object(asr, "OUT_DIR", td), \
                  mock.patch.object(asr, "LAST_TXT", os.path.join(td, "asr_last.txt")), \
+                 mock.patch.object(asr, "ASR_LAST", os.path.join(td, "asr_last_default.txt")), \
+                 mock.patch.object(tts, "OUT_DIR", td), \
                  mock.patch.object(asr, "transcribe", side_effect=RuntimeError("boom")):
                 with self.assertRaises(SystemExit) as cm:
                     asr.finish("dummy.wav", "zh")
@@ -107,6 +111,93 @@ class TestAsrFixes(unittest.TestCase):
     def test_seconds_must_be_positive(self):
         r = subprocess.run(
             [sys.executable, str(VOICE_DIR / "asr.py"), "--seconds", "0"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_file_and_seconds_mutually_exclusive(self):
+        """结构互斥先于值校验（Neon 复审2）：`--file x.wav --seconds 8` 不得静默丢 --seconds。"""
+        r = subprocess.run(
+            [sys.executable, str(VOICE_DIR / "asr.py"), "--file", "x.wav", "--seconds", "8"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("二选一", r.stderr)
+
+    def test_seconds_cap_300(self):
+        """上限 300 秒（Neon 复审5）：16kHz/16bit 32000 B/s，10MB 转写上限约装 327 秒。
+        隔离 HOME（DS 复核意见）：main() 在上限校验前会 makedirs(OUT_DIR)。"""
+        with tempfile.TemporaryDirectory() as td:
+            env = os.environ.copy()
+            env["HOME"] = td
+            env["USERPROFILE"] = td
+            r = subprocess.run(
+                [sys.executable, str(VOICE_DIR / "asr.py"), "--seconds", "301"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=env,
+            )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("300", r.stderr)
+
+
+def _run_speak_bg(args):
+    """隔离 HOME/USERPROFILE/MIMO_API_KEY 跑 speak_bg：缺 Key 会在合成前退 1，
+    不触发真实 TTS 网关调用；stderr 用于断言互斥文案。"""
+    with tempfile.TemporaryDirectory() as td:
+        env = os.environ.copy()
+        env["HOME"] = td
+        env["USERPROFILE"] = td
+        env["MIMO_API_KEY"] = ""
+        return subprocess.run(
+            [sys.executable, str(VOICE_DIR / "speak_bg.py")] + args,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=env,
+        )
+
+
+class TestSpeakBgFixes(unittest.TestCase):
+    def test_positional_text_with_file_flag_rejected(self):
+        """位置文本写在 --file 前面也算互斥（Neon 复审1），不得把 `--file a.txt` 当正文念。"""
+        r = _run_speak_bg(["补充说明", "--file", "a.txt"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("二选一", r.stderr)
+
+    def test_empty_text_with_file_flag_rejected(self):
+        r = _run_speak_bg(["", "--file", "a.txt"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("二选一", r.stderr)
+
+    def test_file_flag_after_dash_dash_is_literal(self):
+        """`-- --file foo.txt` 的 --file 是选项终止符后的字面文本，不得按互斥拒；
+        断言走到文本合成路径（隔离 HOME 下以缺 Key 停），不是文件模式报错（DS 复核意见）。"""
+        r = _run_speak_bg(["--", "--file", "no_such_speak_bg_test.txt"])
+        self.assertNotIn("二选一", r.stderr)
+        self.assertIn("API Key", r.stderr)
+
+    def test_text_containing_file_flag_substring_not_rejected(self):
+        """整句含 '--file' 子串是单个 argv 元素，不触发互斥；同样以缺 Key 证明走文本路径。"""
+        r = _run_speak_bg(["修复 --file 冲突"])
+        self.assertNotIn("二选一", r.stderr)
+        self.assertIn("API Key", r.stderr)
+
+
+class TestGuardTextArg(unittest.TestCase):
+    def test_file_flag_with_option_shaped_filename_counts_as_played(self):
+        """`--file -summary`：-summary 是文件名不是选项（Neon 复审8），守卫不得判「没播」催补。"""
+        import voice_stop_guard as vsg
+        self.assertTrue(vsg._has_text_arg([("--file", "--file"), ("-summary", "-summary")]))
+
+    def test_bare_file_flag_without_path_not_counted(self):
+        """裸 `--file` 无路径：speak_bg 退 1，守卫判「没播」才对称。"""
+        import voice_stop_guard as vsg
+        self.assertFalse(vsg._has_text_arg([("--file", "--file")]))
+
+
+class TestSwitchFixes(unittest.TestCase):
+    def test_extra_args_rejected(self):
+        """多余参数显式报错（Neon 复审9）：`status off` 不得静默丢 argv[2:] 退 0。"""
+        r = subprocess.run(
+            [sys.executable, str(VOICE_DIR / "voice_reply_switch.py"), "status", "off"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertNotEqual(r.returncode, 0)

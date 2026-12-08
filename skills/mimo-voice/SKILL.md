@@ -86,7 +86,7 @@ python3 ~/.claude/skills/mimo-voice/voice_reply_switch.py on|off|toggle|status
 ```
 
 Windows 用 `python -X utf8`＋正斜杠路径（防 cp936 炸中文路径）；macOS/Linux 换 `python3 ~/.claude/skills/mimo-voice/脚本名`。
-- 回归测试：仓库根目录跑 `python -m unittest discover -s tests`（通用单测，与 CI 同款）。改钩子/改脚本后跑一遍，全 OK 即绿
+- 回归测试：仓库根目录跑 `python -m unittest discover -s tests`（与 CI 同款的冒烟单测，覆盖参数互斥等关键修复点）。全 OK 说明基础链路正常，不等于深度回归——改钩子/守卫逻辑后按上文用例手动验证关键路径
 
 ## 缓存清理（自动）
 

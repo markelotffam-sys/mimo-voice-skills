@@ -43,6 +43,19 @@ def _denied(path):
 def main(argv):
     argv = list(argv)
     src_path = None  # --file 来源记路径：超长文本拉起 tts 时传路径（见下方 Popen 分支）
+    # --file 形态 token 出现在非首位也算互斥（Neon 复审1）：`speak_bg.py '补充说明'
+    # --file a.txt` 旧版落 else 把 `--file a.txt` 当正文念出、退 0 还被守卫算播过。
+    # 扫首个 `--` 之前的所有独立参数（`-- --file foo.txt` 的 --file 是选项终止符后
+    # 的字面文本不触发；整句含 "--file" 子串的引号文本是单个 argv 元素也不触发），
+    # 与 tts.py 任意位置解析对称；结构冲突先于一切值校验
+    if argv and argv[0] != "--":
+        stop = argv.index("--") if "--" in argv else len(argv)
+        if any(a == "--file" or a.startswith("--file=")
+               for a in argv[1:stop]):
+            print("❌ --file 与位置文本不能同时使用，请二选一"
+                  "（如需合并播报，请将内容一并写入文件后仅传 --file；"
+                  "正文里要出现 --file 字样请整句加单引号）", file=sys.stderr)
+            return 1
     if argv and (argv[0] == "--file" or argv[0].startswith("--file=")):
         # 文本含 $、反引号、单/双引号时走文件传参，绕开 shell 展开/截断/注入
         # （第七轮 DS 意见：双引号包摘要会被 shell 先展开再交给本脚本）。
@@ -59,7 +72,8 @@ def main(argv):
                 # 丢 argv[2:]、退 0 还被守卫算播过，用户以为都播了；结构冲突先于
                 # 空串/文件校验报错（--file '' 'x' 一次给到位），与 tts.py 同口径
                 print("❌ --file 与位置文本不能同时使用，请二选一"
-                      "（如需合并播报，请将内容一并写入文件后仅传 --file）", file=sys.stderr)
+                      "（如需合并播报，请将内容一并写入文件后仅传 --file；"
+                      "正文里要出现 --file 字样请整句加单引号）", file=sys.stderr)
                 return 1
             # 空串/纯空白路径（变量展开成空）显式报错，与 tts.py --file 同口径
             # （第十七轮 Neon 缺4 配对）：别让 open("") 的 OSError 冒充「文件读不了」
@@ -70,7 +84,8 @@ def main(argv):
             path = argv[0][len("--file="):]
             if len(argv) > 1:
                 print("❌ --file 与位置文本不能同时使用，请二选一"
-                      "（如需合并播报，请将内容一并写入文件后仅传 --file）", file=sys.stderr)
+                      "（如需合并播报，请将内容一并写入文件后仅传 --file；"
+                      "正文里要出现 --file 字样请整句加单引号）", file=sys.stderr)
                 return 1
             if not path.strip():
                 print("❌ --file= 缺少文件路径", file=sys.stderr)

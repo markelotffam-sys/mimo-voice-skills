@@ -105,6 +105,18 @@ def _covered(rp, rd):
             or rp_c.startswith(rd_c + ":"))
 
 
+def _ext_ns_non_drive(s_low):
+    r"""s_low（已 normcase 小写）落在 \\?\ 扩展命名空间但不是 \\?\X:\ 盘符形态 → True。
+    \\?\GLOBAL\UNC\host\share、\\?\GLOBAL\GLOBALROOT\…、\\?\HarddiskVolume1\… 之类
+    剥掉 \\?\ 后不落在盘符/UNC 形态，会绕过 UNC 判定掉进 realpath（可能触发 SMB/NTLM
+    凭据外送）；GLOBALROOT/Volume{ 更是直接通磁盘敏感文件（第十一轮 Neon 小2、
+    第十九轮 Neon 小1 概括）。盘符形态放行后由 realpath+敏感名单比对兜底。
+    realpath 前后都要查（Neon 复审7）：本地符号链接解析后可能落进 \\?\GLOBAL\… 等
+    非常规扩展命名空间，只查原串会漏。"""
+    return s_low.startswith("\\\\?\\") and not (
+        len(s_low) >= 7 and s_low[4].isalpha() and s_low[5:7] == ":\\")
+
+
 def denied_path(path):
     """path 落在敏感目录/敏感文件里返回 True（speak_bg/tts/asr 的 --file 共用）。
     realpath+normcase 比对，防 ..、符号链接、大小写、\\?\\ 扩展前缀绕过；
@@ -117,15 +129,7 @@ def denied_path(path):
     # 网络访问（NTLM 外泄），能拦在解析前就拦
     if _is_unc(_strip_extended_prefix(os.path.normcase(str(path)))):
         return True
-    raw_low = os.path.normcase(str(path)).lower()
-    if raw_low.startswith("\\\\?\\") and not (
-            len(raw_low) >= 7 and raw_low[4].isalpha() and raw_low[5:7] == ":\\"):
-        # \\?\ 扩展命名空间只放行 \\?\X:\ 盘符形态，其余一律拒（第十九轮 Neon 小1，
-        # 概括并取代此前的 GLOBALROOT/Volume{ 两条枚举）：\\?\GLOBAL\UNC\host\share、
-        # \\?\GLOBAL\GLOBALROOT\… 之类剥掉 \\?\ 后不落在盘符/UNC 形态，会绕过上面的
-        # UNC 判定掉进 realpath（可能触发 SMB/NTLM 凭据外送）；GLOBALROOT/Volume{
-        # 更是直接通磁盘敏感文件（第十一轮 Neon 小2）。盘符形态放行后由 realpath+
-        # 敏感名单比对兜底
+    if _ext_ns_non_drive(os.path.normcase(str(path)).lower()):
         return True
     try:
         rp = os.path.normcase(os.path.realpath(path))
@@ -134,6 +138,11 @@ def denied_path(path):
         # 与 OSError 同按敏感处理（fail-safe），别让异常漏给调用方
         return True
     if rp.startswith("\\\\.\\"):
+        return True
+    # realpath 后再查一次扩展命名空间白名单（Neon 复审7）：符号链接解析结果落进
+    # \\?\GLOBAL\…/\\?\HarddiskVolume… 时原串检查拦不到；须在 _strip_extended_prefix
+    # 之前看原形态（剥了前缀 GLOBAL\… 只剩黑名单残留兜底）
+    if _ext_ns_non_drive(rp):
         return True
     rp = _strip_extended_prefix(rp)
     if rp.lower().startswith("globalroot\\") or rp.lower().startswith("volume{"):

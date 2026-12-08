@@ -40,9 +40,9 @@ python3 ~/.claude/skills/mimo-voice/setup.py
 
 > 本文命令中的 `python3` 是 macOS/Linux 写法；**Windows 用 `python`（或 `py -3`）**，下同。
 
-> `setup.py` 会把 `tts.py` 播报与 `voice_reply_switch.py` 开关命令写进 `~/.claude/settings.json` 的 `permissions.allow` 免确认白名单，否则每次语音播报都会弹权限确认。
+> `setup.py` 默认会把 `tts.py` 播报、`asr.py` 语音输入、`speak_bg.py` 后台播报与 `voice_reply_switch.py` 开关四组命令写进 `~/.claude/settings.json` 的 `permissions.allow` 免确认白名单，否则每次语音播报都会弹权限确认（介意录音/转写免确认可删 `tts.py`/`asr.py` 两组，见 SKILL.md「安全规则」）。
 
-依赖：Python ≥ 3.8；`sounddevice` + `numpy`（录音，setup.py 会装）；`Pillow`（视频画帧，`pip install Pillow`）；播放用 `ffplay`/`afplay`（Mac 自带 afplay；Windows 无 ffmpeg 时自动用系统 SoundPlayer 兜底）。
+依赖：Python ≥ 3.8；`sounddevice` + `numpy`（录音，setup.py 会装）；`Pillow`（视频画帧，`pip install Pillow`）；播放用 `ffplay`/`afplay`（Mac 自带 afplay；找不到 ffplay 时 Windows 用系统 SoundPlayer 兜底、Linux 用 `aplay` 兜底）。
 
 ## 使用
 
@@ -55,7 +55,7 @@ python3 ~/.claude/skills/mimo-voice/setup.py
 
 开启后 AI 每轮回答附带语音总结（时长不限）。默认关闭，`setup.py` 第 8 步可一键开启，或见 [optional/voice-reply.md](optional/voice-reply.md)。播报走 `speak_bg.py`（后台拉起、0.1 秒返回不卡回合）；`voice_stop_guard.py` 收尾守卫（Stop 钩子）发现本轮没真出声会提示补播。
 
-> 实现为 SessionStart 会话级钩子：指令只在会话开始注入一次（进缓存前缀，每轮 token 开销≈0）；开关切换**下次会话生效**。
+> 实现为 SessionStart（注入播报指令）＋ Stop（收尾守卫）两个钩子：指令只在会话开始注入一次（进缓存前缀，每轮 token 开销≈0）。开关切换时**收尾拦截即刻生效**，「每轮播报」指令下次会话才注入。
 
 ## 存储与清理
 
@@ -72,8 +72,8 @@ python3 ~/.claude/skills/mimo-voice/setup.py
 | 提示找不到 API Key | 运行 `setup.py`；或设环境变量 `MIMO_API_KEY` |
 | 401 认证失败 | Key 与网关不匹配：Token Plan 的 Key 要选 Token Plan 网关 |
 | 录音报缺 sounddevice / numpy | `pip install sounddevice numpy` |
-| 播放没声音但 wav 已生成 | 装 ffmpeg（Mac: `brew install ffmpeg`，无 Homebrew 可 `pip install imageio-ffmpeg` 后把其 ffmpeg 软链到 PATH） |
-| 中文乱码 | `PYTHONUTF8=1` 前缀运行；脚本已内置 UTF-8 修复 |
+| 播放没声音但 wav 已生成 | 装 ffmpeg（Mac: `brew install ffmpeg`；Win: `winget install Gyan.FFmpeg`；Linux: `sudo apt install ffmpeg`）。注意 `imageio-ffmpeg` 只带 ffmpeg 不带 ffplay，别用它 |
+| 中文乱码 | 脚本已强制 UTF-8 输出；乱码根因是控制台代码页（cp936），`PYTHONUTF8=1` 不改代码页——Windows 在该窗口先跑 `chcp 65001`，或改用 Windows Terminal |
 | 录不到音 / 麦克风没反应 | macOS：系统设置 → 隐私与安全性 → 麦克风，允许调用方（Code/终端/Python）；Windows：设置 → 隐私 → 麦克风打开 |
 | 听写对话框没弹出来 | 看输出里的报错，会自动回退方案（Windows 回退控制台按回车）；或用 `--seconds 8` 定时录 |
 

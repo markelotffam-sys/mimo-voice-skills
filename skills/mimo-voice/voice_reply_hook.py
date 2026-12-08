@@ -17,8 +17,7 @@ FLAG = os.path.expanduser("~/.config/mimo-tts/voice_reply.on")
 if os.path.isfile(FLAG) and os.environ.get("MIMO_VOICE_REPLY") != "0":
     py = "python" if sys.platform == "win32" else "python3"  # 原生 Windows 没有 python3 命令名
     msg = (
-        "语音简报已开启（本会话全程有效）：每次回答先输出完整文字回复"
-        "（若有派活，正文最后写一行「本轮派出：…」，与收尾规矩一致）；"
+        "语音简报已开启（本会话全程有效）：每次回答先输出完整文字回复，"
         "然后把语音摘要交给后台播报——运行 "
         f"{py} ~/.claude/skills/mimo-voice/speak_bg.py '摘要'。"
         "该命令 0.1 秒返回，不要等待合成；调用后直接结束本轮，不要再追加解释。"

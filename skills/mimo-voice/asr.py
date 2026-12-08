@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import wave
@@ -66,13 +67,32 @@ if LAST_TXT != ASR_LAST:
     # 等价写法归并默认通道（第二十二轮 Neon 小3/MiMo 小2）：MIMO_ASR_RESULT
     # 指向 asr_last.txt 的另一种拼写（正斜杠/./ 片段）时字符串判等不等于同一
     # 文件，会被当自定义通道——失败时把 ERROR: 写进 asr_last.txt 还多落 .fail，
-    # 违背「失败不覆盖 asr_last.txt」承诺，成功还会写两遍
-    try:
-        if (os.path.normcase(os.path.realpath(LAST_TXT))
-                == os.path.normcase(os.path.realpath(ASR_LAST))):
-            LAST_TXT = ASR_LAST
-    except (OSError, ValueError):
-        pass
+    # 违背「失败不覆盖 asr_last.txt」承诺，成功还会写两遍。比对口径对齐
+    # config._covered / tts._same_file（Neon 复审6）：macOS 大小写不敏感卷上
+    # normcase 是恒等、realpath 不还原目录项真实大小写/NFC 形态，`ASR_LAST.TXT`
+    # 这类变体过得了 _result_path_ok 却漏归并——NFC+casefold 比对再以
+    # os.path.samefile 兜底
+    def _same_result(a, b):
+        try:
+            ra, rb = os.path.realpath(a), os.path.realpath(b)
+        except (OSError, ValueError):
+            return False
+        if os.path.normcase(ra) == os.path.normcase(rb):
+            return True
+        try:
+            return os.path.samefile(a, b)  # macOS 大小写不敏感卷上同文件不同拼写
+        except OSError:
+            pass
+        if sys.platform == "darwin":
+            # NFC+casefold 模糊归并仅限 macOS（Neon 复审6 的场景：卷大小写不敏感
+            # 而 normcase 是恒等、文件可能还没建、samefile 会 OSError）。Linux
+            # 大小写敏感卷上 asr_last.TXT 是独立文件，不能归并（DS 复核意见）
+            return (unicodedata.normalize("NFC", ra).casefold()
+                    == unicodedata.normalize("NFC", rb).casefold())
+        return False
+
+    if _same_result(LAST_TXT, ASR_LAST):
+        LAST_TXT = ASR_LAST
 
 
 def _write_result(path, text):
@@ -537,6 +557,11 @@ def main():
     ap.add_argument("--_child", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
+    # 结构冲突先于值校验（Neon 复审2，与 tts.py/speak_bg.py 同口径）：
+    # `--file a.wav --seconds 8` 旧版命中 --file 分支静默丢 --seconds 退 0
+    if args.file is not None and args.seconds is not None:
+        raise SystemExit("❌ --file 与 --seconds 不能同时使用，请二选一")
+
     try:
         os.makedirs(OUT_DIR, exist_ok=True)
     except OSError as e:
@@ -575,10 +600,13 @@ def main():
     if args.seconds is not None:
         if args.seconds <= 0:
             raise SystemExit("❌ --seconds 必须为正整数（如 --seconds 8）")
-        if args.seconds > 3600:
-            # 无上限时 100000 秒≈3.2GB 帧缓冲，MemoryError 会被下面的兜底说成
-            # 「检查麦克风权限」指错方向（第十六轮 DS 小2）；长录音请分段
-            raise SystemExit("❌ --seconds 超出上限（最多 3600 秒），长录音请分段录")
+        if args.seconds > 300:
+            # 16kHz 单声道 16-bit = 32000 字节/秒，transcribe 的 10MB 上限约装
+            # 327 秒；旧上限 3600 会让 328~3600 秒白等录完再 100% 被「音频文件过大」
+            # 拒（Neon 复审5）。限 300 秒与弹窗模式一致、给 327 留余量（DS 复核：
+            # 301~327 秒本来能过 10MB，文案别写成必撞）；长录音请分段录
+            raise SystemExit("❌ --seconds 超出上限（最多 300 秒：10MB 转写上限约装"
+                             " 327 秒，留余量），长录音请分段录")
         wav = os.path.join(OUT_DIR, _wav_name())
         try:
             record_timed(args.seconds, wav)

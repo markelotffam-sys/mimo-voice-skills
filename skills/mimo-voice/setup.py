@@ -556,11 +556,21 @@ def main():
             # 开关文件失败要和钩子注册分开报（第十三轮 MiMo 小2）：钩子已落盘时
             # 别再让用户照 SKILL.md 片段手动补注册（会重复注册）
             try:
-                os.makedirs(CONFIG_DIR, exist_ok=True)
-                # 同 _atomic_create 口径（第十四轮 DS 小1）：开关文件被预置链接时不写穿
-                _atomic_create(os.path.join(CONFIG_DIR, "voice_reply.on"))
+                # 创建开关文件复用 voice_reply_switch._touch_flag（Neon 复审12）：
+                # win32 下 FLAG 被「指向目录的符号链接」占位时要先摘链接再原子建文件
+                # （第二十二轮 Neon 小6），_atomic_create 遇同种占位 os.replace 会
+                # PermissionError、开开关静默失败——两处口径别漂移（_touch_flag 自带
+                # makedirs）。混合版本安装（本文件新、switch 旧无 _touch_flag）回退
+                # _atomic_create 保底建文件（DS 复核意见）
+                try:
+                    from voice_reply_switch import _touch_flag
+                except ImportError:
+                    _atomic_create(os.path.join(CONFIG_DIR, "voice_reply.on"))
+                else:
+                    _touch_flag()
                 print("  ✅ 开关已开启（voice_reply.on）")
-            except OSError as e:
+            except (OSError, ImportError) as e:
+                # ImportError 一并兜（voice_reply_switch.py 缺失也按「开关没开成」报）：
                 # 「别重跑钩子注册会重复」是误导（第十六轮 Neon 小4）：_register_hook
                 # 幂等去重，重跑 setup 没问题；真正要防的是照 SKILL.md 片段再手动补一遍
                 print(f"  ⚠️ 钩子已注册，但开关文件创建失败：{e}\n"
