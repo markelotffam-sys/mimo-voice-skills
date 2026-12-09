@@ -122,6 +122,11 @@ def denied_path(path):
     realpath+normcase 比对，防 ..、符号链接、大小写、\\?\\ 扩展前缀绕过；
     设备命名空间路径（\\\\.\\NUL 等）与扩展命名空间的卷/GLOBALROOT 通道直接拒。
     realpath 失败按敏感处理。"""
+    # NUL 字节直接拒（12-09 回归测试实测）：注释承诺「含 NUL 按敏感处理」，
+    # 但本机 realpath("a\x00b") 不抛 ValueError 时兜底分支落空返回 False——
+    # 显式前置判定把承诺钉死，别赌 realpath 的行为
+    if "\x00" in str(path):
+        return True
     # 设备命名空间先看原串：realpath 可能洗掉/改写 \\\\.\\ 前缀，洗完再查就漏了
     if os.path.normcase(str(path)).startswith("\\\\.\\"):
         return True

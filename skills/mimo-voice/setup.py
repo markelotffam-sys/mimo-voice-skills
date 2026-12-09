@@ -117,14 +117,22 @@ def _gateway_ok(base):
     return p.scheme in ("http", "https") and bool(p.netloc)
 
 
-def _has_voice_rules(allow):
-    """第 7 步收尾提示看的是最终 allow：脏项（None/数字）混进来不能 TypeError
-    ——L446 曾在写盘成功后炸 TypeError，被兜成「自动写入失败」误导（第十四轮
-    Neon 小1/DS 小2）；限定本 skill 目录（skills/mimo-voice/），别把用户别处的
-    tts.py 规则算进提示（第十七轮 DS 小10：裸子串 "mimo-voice" 会把
+def _covered_scripts(allow):
+    """按脚本组返回最终 allow 已覆盖的标签（tts/asr/speak_bg/开关），缺的不出现。
+    第 7 步收尾提示按实际组集报（12-09 全量复审）：只跳过 asr 时旧的二值判断
+    （全覆盖/只两组）会把 tts 也说成弹确认，与现实矛盾。脏项（None/数字）混进来
+    不能 TypeError——L446 曾在写盘成功后炸 TypeError，被兜成「自动写入失败」误导
+    （第十四轮 Neon 小1/DS 小2）；限定本 skill 目录（skills/mimo-voice/），别把
+    用户别处的 tts.py 规则算进提示（第十七轮 DS 小10：裸子串 "mimo-voice" 会把
     /other/mimo-voice/tts.py 也算成已安装，注释与实现此前不同口径）。"""
-    return any(isinstance(r, str) and "skills/mimo-voice/" in r.replace("\\", "/")
-               and ("tts.py" in r or "asr.py" in r) for r in allow)
+    out = []
+    for script, label in (("tts.py", "tts"), ("asr.py", "asr"),
+                          ("speak_bg.py", "speak_bg"),
+                          ("voice_reply_switch.py", "开关")):
+        if any(isinstance(r, str) and "skills/mimo-voice/" in r.replace("\\", "/")
+               and script in r for r in allow):
+            out.append(label)
+    return out
 
 
 def _load_json(path):
@@ -250,22 +258,35 @@ def _ensure_allow(conf):
 
 def _filter_ext_rules(added, allow, ask_fn=None):
     """SKILL.md 教用户「介意就删掉 tts/asr 两组」——删过之后重跑 setup 不能悄悄加回
-    （第九轮 DS 硬1）：已有 mimo-voice 规则但缺 tts/asr ＝ 老用户删过，问一句；
-    全新安装（一条 mimo-voice 规则都没有）默认全加。allow 里混入非字符串脏项
-    （手工编辑的 null/数字）不崩（第十轮 Neon 小3）。"""
+    （第九轮 DS 硬1）：某脚本规则一条不剩＝老用户删过整组，按脚本问一句（12-09 全量
+    复审改逐脚本判定：旧版把 tts/asr 混判，只删过 asr 时问句「没有 tts/asr 规则」
+    与现实矛盾）；某脚本还剩任何一条就当没删干净，缺口照常补齐不打扰（用户删的粒度
+    是整组，见 SKILL.md）。全新安装（一条 mimo-voice 规则都没有）默认全加。
+    allow 里混入非字符串脏项（手工编辑的 null/数字）不崩（第十轮 Neon 小3）。"""
     if ask_fn is None:
         ask_fn = input
-    # 同 _has_voice_rules 的目录口径（第十七轮 DS 小10）：别处的 mimo-voice 规则
+    # 同 _covered_scripts 的目录口径（第十七轮 DS 小10）：别处的 mimo-voice 规则
     # 不算「本 skill 装过」，否则老用户误判成删过、全新安装被误问一句
     had_voice = any(isinstance(r, str) and "skills/mimo-voice/" in r.replace("\\", "/")
                     for r in allow)
-    ext = [r for r in added if "tts.py" in r or "asr.py" in r]
-    if had_voice and ext:
-        ans = ask_fn("  白名单里没有 tts/asr 规则（可能被你手动删过），要加回吗？"
+    if not had_voice:
+        return added
+    skipped = []
+    for script, label, act in (("tts.py", "tts", "「读给我听」"),
+                               ("asr.py", "asr", "「听」")):
+        ext_s = [r for r in added if script in r]
+        have = any(isinstance(r, str) and "skills/mimo-voice/" in r.replace("\\", "/")
+                   and script in r for r in allow)
+        if not ext_s or have:
+            continue
+        ans = ask_fn(f"  白名单里没有 {label} 规则（可能被你手动删过），要加回吗？"
                      "[y/N] ").strip().lower()
         if ans not in ("y", "yes"):
-            added = [r for r in added if r not in ext]
-            print("  已跳过 tts/asr 规则（「读给我听」「听」会弹权限确认）")
+            added = [r for r in added if r not in ext_s]
+            skipped.append((label, act))
+    if skipped:
+        print("  已跳过 " + "/".join(s[0] for s in skipped) + " 规则（"
+              + "、".join(s[1] for s in skipped) + " 会弹权限确认）")
     return added
 
 
@@ -524,11 +545,16 @@ def main():
             # added 空有两种成因（规则早已存在 / 用户在选择题里跳过了 tts/asr），
             # 「已存在」定性文案会和下面「已按你的选择只放行」自相矛盾（第十五轮 DS 小4）
             print("  ✅ 无需新增 allow 规则（已存在，或按前面的选择跳过了 tts/asr）")
-        if _has_voice_rules(allow):
+        covered = _covered_scripts(allow)
+        missing = [x for x in ("tts", "asr", "speak_bg", "开关") if x not in covered]
+        if not missing:
             print("  （覆盖 tts/asr/speak_bg/开关四个脚本，否则每轮播报都会弹权限确认）")
         else:
-            # 用户在选择题里跳过了 tts/asr：提示要与实际写入一致（第十三轮 Neon 小6）
-            print("  （已按你的选择只放行 speak_bg/开关两组；tts/asr 会弹确认）")
+            # 用户在选择题里跳过了 tts/asr：提示要与实际写入一致（第十三轮 Neon 小6，
+            # 12-09 全量复审改组集动态报）：只跳过 asr 时旧文案「只放行 speak_bg/开关
+            # 两组；tts/asr 会弹确认」把 tts 也说成弹确认，与现实矛盾
+            print(f"  （已按你的选择只放行 {'/'.join(covered) or '（无）'}；"
+                  f"{'/'.join(missing)} 会弹确认）")
     except (OSError, ValueError, TypeError, EOFError) as e:
         # 只兜可预期的运行时故障（IO 坏/JSON 坏/脏类型/非交互 EOF）；编程错误
         # （NameError 等）要炸出来，别再被宽 except 吞成「自动写入失败」——
@@ -565,6 +591,11 @@ def main():
                 try:
                     from voice_reply_switch import _touch_flag
                 except ImportError:
+                    # 回退路径自建目录（12-09 全量复审待复核点③）：_touch_flag 自带
+                    # makedirs、_atomic_create 不带——混合版本安装且 ~/.config/mimo-tts/
+                    # 不存在时 mkstemp 抛 FileNotFoundError，开关没开成却报「开关文件
+                    # 创建失败」，让人白查文件不查目录
+                    os.makedirs(CONFIG_DIR, exist_ok=True)
                     _atomic_create(os.path.join(CONFIG_DIR, "voice_reply.on"))
                 else:
                     _touch_flag()

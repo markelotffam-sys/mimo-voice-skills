@@ -23,6 +23,7 @@ Python(Pillow) 画帧 → MiMo TTS 旁白 → ffmpeg 合成 MP4。全程本地�
 
 以 `template_make_video.py` 为模板复制修改。模板结构：
 - `SCENES` 列表定义分镜（`kind` 决定渲染分支：title / problem / pipeline / step / usage / end，按需增改）
+  - pipeline 场景：阶段名写进 `("pipe", ["阶段一", ...])` 的列表，底部注脚写场景级 `note=`；problem/usage 的 li 多了布局自动收紧行距、pipeline 阶段多了自动缩方框，不出画、不用改坐标
 - `tts()` 调 MiMo TTS（同 mimo-voice skill 的 API），`STYLE` 常量控制旁白风格
 - 每场景时长自动 = 0.35s 前导 + 旁白实际时长 + 0.55s 收尾（可加 `dur_extra`）
 - 帧渲染：`render_frame()` 按场景 kind 画图，文字淡入用颜色插值 `mix(BG, 目标色, alpha)`
@@ -31,7 +32,10 @@ Python(Pillow) 画帧 → MiMo TTS 旁白 → ffmpeg 合成 MP4。全程本地�
 
 ```bash
 cd <工作目录>          # 所有产物放独立工作目录，别混进用户项目
-PYTHONUTF8=1 python3 make_video.py       # 出 frames/ + narration.wav（Windows 用 python）
+PYTHONUTF8=1 python3 make_video.py       # bash（macOS/Linux）
+# Windows PowerShell：$env:PYTHONUTF8=1; python make_video.py
+# Windows cmd：       set "PYTHONUTF8=1" && python make_video.py
+# （模板脚本已自带 stdout/stderr UTF-8 重配，此变量是给派生脚本兜底，照加不误）
 <ffmpeg> -y -framerate 24 -i frames/%05d.png -i narration.wav \
   -c:v libx264 -pix_fmt yuv420p -crf 20 -preset medium \
   -c:a aac -b:a 192k -movflags +faststart 输出.mp4
@@ -50,7 +54,7 @@ ffmpeg 路径探测顺序：PATH 里的 `ffmpeg` → winget 安装路径（Windo
 | 坑 | 解法 |
 |---|---|
 | 微软雅黑缺字形：✓ ⇒ ⭐ 等显示为 □ | 用 √ → ★ 等 CJK 字体自带符号；**所有新符号先画一帧验证** |
-| 中文 Windows GBK 控制台崩溃 | 运行一律加 `PYTHONUTF8=1` |
+| 中文 Windows GBK 控制台崩溃 | 运行一律加 `PYTHONUTF8=1`（模板已自带 UTF-8 重配，派生脚本仍照加） |
 | 长 URL/文本溢出边框 | 画框宽度按最长文本估算（约 22px/字），宁宽勿窄 |
 | TTS 文本走命令行参数会乱码 | 文本写 UTF-8 文件再读（模板已处理） |
 | PNG 帧序列占空间大 | 输出完可删 frames/，只留 mp4 与 narration.wav |
@@ -59,7 +63,7 @@ ffmpeg 路径探测顺序：PATH 里的 `ffmpeg` → winget 安装路径（Windo
 ## 设计默认值（可按需覆盖）
 
 - 1920×1080 / 24fps / 深色底（RGB 15,23,42）+ 飞书蓝点缀（86,140,255）
-- 字体：Windows 用 `C:/Windows/Fonts/msyhbd.ttc`（粗）/ `msyh.ttc`（常规）；macOS 优先 `PingFang.ttc`，无则回退 STHeiti（模板已按平台自动选择，macOS 26 实测只有 STHeiti 可用）
+- 字体：Windows 用 `%WINDIR%\Fonts\msyhbd.ttc`（粗）/ `msyh.ttc`（常规）；macOS 优先 `PingFang.ttc`，无则回退 STHeiti（模板已按平台自动选择，macOS 26 实测只有 STHeiti 可用；全都没命中会报错提示装中文字体，不再假装成功）
 - 旁白风格默认「解说」（磁性、连贯、语速偏快）；换风格改 `STYLE`，音色改 `VOICE`
 - 底部细进度条；场景切换直接切（不做转场特效）
 

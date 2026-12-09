@@ -203,18 +203,28 @@ def main(argv):
         kwargs["start_new_session"] = True
 
     try:
-        if src_path and len(text) > 24000:
+        inline_argv = [sys.executable, TTS, "--play", "--", text]
+        # 超长判定按「拼好的命令行实际长度」实测，不再拿字符数毛估（12-09 全量复审）：
+        # Windows CreateProcessW 上限 32,767 UTF-16 码元，转义膨胀（引号/反斜杠）和
+        # 4 字节 emoji（1 字符占 2 码元）都能让旧的「24K 字符」阈值失守（WinError 206）；
+        # Linux 侧单参数上限 MAX_ARG_STRLEN≈128KB（UTF-8 字节），同样按字节实测。
+        # 各留 2K 码元 / 20KB 余量给解释器路径与转义波动。
+        # O(1) 短路挡超大文本（DeepSeek L3）：码点数超 3 万必超 32K 码元阈值（每码点
+        # 至少 1 码元），直接走文件分支，别为整段文本做 list2cmdline+encode 两份
+        # O(n) 临时拷贝——超大 --file 会 MemoryError 裸 traceback
+        if src_path and (len(text) > 30000
+                         or len(subprocess.list2cmdline(inline_argv).encode("utf-16-le")) // 2 > 30000
+                         or len(text.encode("utf-8", "surrogatepass")) > 100 * 1024):
             # 超长文本才传路径不传全文（第十九轮 Neon 小2/DS 小1，第二十轮 Neon 小2
-            # 收窄适用面）：全文当单个 argv 会撞 Windows CreateProcess 32,767 字符 /
-            # Linux MAX_ARG_STRLEN 上限，几十 KB 起不来；`--file=绝对路径` 单 token
+            # 收窄适用面）：`--file=绝对路径` 单 token
             # 形态防 `-` 开头相对文件名被 tts 的 argparse 当选项（第二十轮 Neon 小1）。
             # 调用方「返回后立刻删临时文件」会打断后台重读——仅超长文本有此窗口
             subprocess.Popen([sys.executable, TTS, "--play",
                               "--file=" + os.path.abspath(src_path)], **kwargs)
         else:
-            # 24K 字符以下（含全部摘要场景）直传文本：无后台重读、删临时文件不怕
+            # 阈值内（含全部摘要场景）直传文本：无后台重读、删临时文件不怕
             # text 前必须有 "--" 终止选项解析：摘要以 "-" 开头（如 "- 第一项…"）会被 argparse 当选项吞掉
-            subprocess.Popen([sys.executable, TTS, "--play", "--", text], **kwargs)
+            subprocess.Popen(inline_argv, **kwargs)
     except (OSError, ValueError) as e:
         # ValueError：参数含 NUL 等非法字符（上面已预检，兜个底）；OSError：拉不起进程
         print(f"❌ 后台播报进程启动失败：{e}", file=sys.stderr)

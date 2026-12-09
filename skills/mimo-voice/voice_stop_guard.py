@@ -158,52 +158,61 @@ def _read_lines(path):
         with open(path, "rb") as f:
             if size <= TAIL_BYTES:
                 return _load(f)
-        acc = []  # 从尾往前累积的行（返回时按文件顺序）
-        end = size
-        scanned = 0
-        while end > 0 and scanned < MAX_SCAN_BYTES:
-            start = max(0, end - TAIL_BYTES)
-            with open(path, "rb") as f:
+            acc = []  # 从尾往前累积的行（返回时按文件顺序）
+            end = size
+            scanned = 0
+            carry = b""  # 跨块半行头交接（12-09 全量复审）：块首切下的半行头留内存、
+                # 下一块拼到尾部，不重读——旧版靠下一块重读 [start, next_end) 补半行，
+                # scanned 却按整块记账，连续 2MB 长行时成倍虚增、32MB 预算提前烧穿
+                # 就丢锚点静默放行；零重读后「每块只读到上一块的起点」才真正成立，
+                # scanned=实际读入字节（唯一覆盖），IO 与覆盖同口径双封顶
+            while end > 0 and scanned < MAX_SCAN_BYTES:
+                start = max(0, end - TAIL_BYTES)
+                read_n = max(0, end - len(carry) - start)
                 f.seek(start)
-                data = f.read(end - start)  # 严格块内读（第十八轮 DS 小2）：
-                # 旧的 f.readline() 丢边界半行会一路读到行尾，单行横跨多块时每块
-                # 都从块起点读到文件尾，回扫 IO 退化成 O(n²)（100MB 单行累计 GB 级）、
-                # 慢盘上能拖过钩子超时被静默放行；等价改法只在块内找换行
-            next_end = start  # 半行横跨整个块/空块：整块跳过时下一块从 start 接手
-            if start > 0:
-                # 行首判定（第二十轮 MiMo 小1）：前一字节是 \n 时块首恰是行首，整块
-                # 都是完整行（end 恒在行边界：上一块 next_end 交接或文件尾），全收
-                # 不切头。旧写法无条件切掉首行，块内只有那一条完整行时（首个 \n 恰是
-                # 块尾末字节）切完剩空、整条完整行被丢——2MB 网格对齐的 JSONL 行会
-                # 整条消失（锚点/播报行丢了会误催补或漏催）
-                with open(path, "rb") as f:
+                data = f.read(read_n) + carry  # 合成块即真实 [start, end)：
+                # 严格块内读（第十八轮 DS 小2）语义不变——旧的 f.readline() 丢边界
+                # 半行会一路读到行尾，单行横跨多块时每块都从块起点读到文件尾，回扫
+                # IO 退化成 O(n²)（100MB 单行累计 GB 级）、慢盘上能拖过钩子超时被
+                # 静默放行；等价改法只在块内找换行
+                carry = b""
+                next_end = start  # 半行横跨整个块/空块：整块跳过时下一块从 start 接手
+                if start > 0:
+                    # 行首判定（第二十轮 MiMo 小1）：前一字节是 \n 时块首恰是行首，整块
+                    # 都是完整行（end 恒在行边界：上一块 next_end 交接或文件尾），全收
+                    # 不切头。旧写法无条件切掉首行，块内只有那一条完整行时（首个 \n 恰是
+                    # 块尾末字节）切完剩空、整条完整行被丢——2MB 网格对齐的 JSONL 行会
+                    # 整条消失（锚点/播报行丢了会误催补或漏催）
                     f.seek(start - 1)
                     at_line_head = f.read(1) == b"\n"
-                if not at_line_head:
-                    nl = data.find(b"\n")
-                    if nl < 0:
-                        # 半行横跨整个块（单行 >2MB）：本块无完整行，直接往前找
-                        scanned += end - start
-                        end = start
-                        continue
-                    data = data[nl + 1:]
-                    # 边界半行的字节留给下一块当完整行（下一块 end 收到半行之后，
-                    # 跨块整行零丢失——对齐旧版 end = readline 后 tell() 的语义）
-                    next_end = start + nl + 1
-            if not data:
-                # 非行首块切头后只剩空（nl 恰是块尾末字节）：丢半行尾段是既定降级，
-                # end = start（不能走 next_end=end 原地打转）
-                scanned += end - start
-                end = start
-                continue
-            chunk = _split_keep(data.decode("utf-8", "replace"))
-            # 从尾往回扫，前面块里若有用户消息，后面块早已命中返回——只需判本块
-            if any(is_real_user(_parse(x)) for x in chunk):
-                return chunk + acc
-            acc = chunk + acc
-            scanned += end - start
-            end = next_end
-        return acc
+                    if not at_line_head:
+                        nl = data.find(b"\n")
+                        if nl < 0:
+                            # 半行横跨整个块（单行 >2MB）：本块无完整行，直接往前找
+                            scanned += read_n
+                            end = start
+                            continue
+                        carry = data[:nl + 1]
+                        data = data[nl + 1:]
+                        # 边界半行的字节留给下一块当完整行（下一块 end 收到半行之后，
+                        # 跨块整行零丢失——对齐旧版 end = readline 后 tell() 的语义）
+                        next_end = start + nl + 1
+                if not data:
+                    # 非行首块切头后只剩空（nl 恰是块尾末字节）：丢半行尾段是既定降级，
+                    # end = start（不能走 next_end=end 原地打转）；半行也不交接出去，
+                    # 否则下一轮整块都是 carry、读不到新字节同样原地打转
+                    carry = b""
+                    scanned += read_n
+                    end = start
+                    continue
+                chunk = _split_keep(data.decode("utf-8", "replace"))
+                # 从尾往回扫，前面块里若有用户消息，后面块早已命中返回——只需判本块
+                if any(is_real_user(_parse(x)) for x in chunk):
+                    return chunk + acc
+                acc = chunk + acc
+                scanned += read_n
+                end = next_end
+            return acc
     except Exception:
         return []
 
@@ -472,7 +481,7 @@ def _split_segs(cmd):
     return segs
 
 
-_REDIR_OP = re.compile(r"^(\d*)(&>>|&>|>&|>>|<<<|<<|<>|<&|[<>])(.*)$")  # >log、2>&1、&>log、>&/dev/null、<<<here、0<&-
+_REDIR_OP = re.compile(r"^(\d*)(&>>|&>|&>\||>&|>>|<<<|<<|<>|<&|>\||[<>])(.*)$")  # >log、2>&1、&>log、>&/dev/null、<<<here、0<&-、>|noclobber、&>|
 # 长的在前：`<<<` 不能被 `<<` 吃掉一半、`>&`/`&>>` 各是独立运算符（第五轮修）
 _NOEXEC = re.compile(r"^-[BbdEhiIOqsuvx]*[cm]")  # -c/-m 及捆绑形态（-mpy_compile、-um）
 _VALUE_OPTS = {"-X", "-W", "--check-hash-based-pycs"}  # 后面跟值的 Python 选项（大小写敏感）
@@ -560,15 +569,39 @@ def _has_text_arg(rest):
                 i += 1 if m.group(3) else 2  # 目标黏连就自己完事；裸运算符连目标一起吃
                 continue
             if t.startswith("#"):
-                i += 1
-                continue
+                # 未引号 # 是注释到行尾（与 _split_segs 同口径，DeepSeek L1）：
+                # `speak_bg.py #x 摘要.txt` 的 shell 只交 argv=[speak_bg.py]，
+                # 摘要.txt 在注释里根本不执行——continue 会把它当正文误判已播
+                break
         # 首个有效位置是裸 --file 即「文件模式」（Neon 复审8）：`--file -summary` 里
         # -summary 是文件名（形状同 _PURE_OPT）会被当纯选项跳过、误判没播催补，与
         # speak_bg 实播相撞双音轨。后续有任何非空参数就算真播报（文件成不成由
         # speak_bg 退码 + _voice_succeeded 把关）；判定不看引号——speak_bg 的
         # --file 分支看的是去引号 argv，引号包住的 --file 同样进文件模式
         if first and t == "--file":
-            return any((pair[0] or "").strip() for pair in rest[i + 1:])
+            # 后续参数按主循环同口径剔除未加引号的重定向（含目标）与 # 注释（12-09
+            # 全量复审）：`--file 2>/dev/null`/`--file >out.log` 的重定向不是文件名，
+            # shell 剥掉后 speak_bg 收到裸 --file 退 1；旧版把重定向当非空参数误判
+            # 有效播报，配合 `|| true` 直接漏催补。纯选项不剔（`--file -summary` 的
+            # -summary 是文件名，speak_bg 会真去开它），遇首个剩余非空参数即算真播报
+            j = i + 1
+            while j < len(rest):
+                t2, raw2 = rest[j]
+                t2 = t2.strip()
+                if not t2:
+                    j += 1
+                    continue
+                quoted2 = bool(raw2) and raw2[0] in "\"'\\"
+                if not quoted2:
+                    m2 = _REDIR_OP.match(t2)
+                    if m2:
+                        j += 1 if m2.group(3) else 2
+                        continue
+                    if t2.startswith("#"):
+                        # 同主循环：# 到行尾是注释，后面的"文件名"不存在（DeepSeek L1）
+                        break
+                return True
+            return False
         first = False
         if _PURE_OPT.match(t):
             i += 1
@@ -668,7 +701,13 @@ def _is_voice_cmd(cmd):
                     # 打印帮助/版本即退出，后面的 -c 根本不执行（第十轮 Neon 小4）
                     break
                 if t == "-c" or _SHELL_C.match(t):
-                    if k + 1 < len(toks) and _is_voice_cmd(toks[k + 1][0]):
+                    ci = k + 1
+                    if ci < len(toks) and toks[ci][0] == "--":
+                        # `bash -c -- '…'`：-c 与命令串之间的选项终止符不是命令串
+                        # （12-09 全量复审，bash 实测 -- 被跳过、取下一词当 -c 的参数）；
+                        # 旧版拿 `--` 递归判定即断链，漏认真播报误催补（双音轨）
+                        ci += 1
+                    if ci < len(toks) and _is_voice_cmd(toks[ci][0]):
                         return True
                     break
                 if t == "--" or len(t) < 2 or t[0] not in "-+" or t == "-":

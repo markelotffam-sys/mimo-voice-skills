@@ -461,6 +461,22 @@ def record_dialog(path, samplerate=16000):
     print("⏹ 录音结束", flush=True)
 
 
+def _console_prompt(msg, end=""):
+    """提示语写到用户看得见的控制台（12-09 全量复审）：CREATE_NEW_CONSOLE 兜底
+    子进程的 stdout 是父进程的管道（句柄继承），print 进管道、新控制台窗口全盲；
+    win32 且 stdout 非 TTY 时直接写 CONOUT$（新控制台的屏幕缓冲），无控制台
+    （CI/管道测试，open 抛 OSError）或非 win32 落回 print"""
+    if sys.platform == "win32" and not sys.stdout.isatty():
+        try:
+            with open("CONOUT$", "w", encoding="utf-8", errors="replace") as con:
+                con.write(msg + end)
+                con.flush()
+            return
+        except OSError:
+            pass
+    print(msg, end=end, flush=True)
+
+
 def record_until_enter(path, samplerate=16000):
     _require_sounddevice()
     import sounddevice as sd
@@ -470,7 +486,7 @@ def record_until_enter(path, samplerate=16000):
         frames.append(indata.copy())
 
     with sd.InputStream(samplerate=samplerate, channels=1, dtype="int16", callback=cb):
-        print("🎤 录音中… 说完按【回车】结束 ", end="", flush=True)
+        _console_prompt("🎤 录音中… 说完按【回车】结束 ", end="")
         try:
             if sys.platform == "win32" and not sys.stdin.isatty():
                 # 父进程 stdin 是 /dev/null/管道时 input() 直接 EOF，控制台兜底窗口
@@ -487,7 +503,7 @@ def record_until_enter(path, samplerate=16000):
             # Bash 工具 stdin 非 TTY（</dev/null）时 input 直接 EOF，别裸 traceback
             raise SystemExit("❌ stdin 不是交互终端，无法按回车结束；请改用 --seconds 8")
     save_wav([f.tobytes() for f in frames], samplerate, path)
-    print("⏹ 录音结束", flush=True)
+    _console_prompt("⏹ 录音结束")
 
 
 def finish(wav_path, lang, exit_on_error=True):
@@ -549,6 +565,16 @@ def finish(wav_path, lang, exit_on_error=True):
     return text
 
 
+def _ensure_out_dir():
+    # 输出目录只在真要落盘时才建（12-09 全量复审）：--file 转写已有文件时建目录
+    # 失败不该掀桌——finish() 对此是警告式容错、转写结果照样打印；建目录挪进各
+    # 录音分支后，值校验（--seconds 0）也不再先污染真实 ~/tts-output
+    try:
+        os.makedirs(OUT_DIR, exist_ok=True)
+    except OSError as e:
+        raise SystemExit(f"❌ 无法创建输出目录 {OUT_DIR}：{e}\n   请检查磁盘空间与目录权限")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", help="转写已有音频文件（wav/mp3/m4a/flac/ogg/webm）")
@@ -562,12 +588,8 @@ def main():
     if args.file is not None and args.seconds is not None:
         raise SystemExit("❌ --file 与 --seconds 不能同时使用，请二选一")
 
-    try:
-        os.makedirs(OUT_DIR, exist_ok=True)
-    except OSError as e:
-        raise SystemExit(f"❌ 无法创建输出目录 {OUT_DIR}：{e}\n   请检查磁盘空间与目录权限")
-
     if args._child:
+        _ensure_out_dir()
         wav = os.path.join(OUT_DIR, _wav_name())
         try:
             record_until_enter(wav)
@@ -607,6 +629,7 @@ def main():
             # 301~327 秒本来能过 10MB，文案别写成必撞）；长录音请分段录
             raise SystemExit("❌ --seconds 超出上限（最多 300 秒：10MB 转写上限约装"
                              " 327 秒，留余量），长录音请分段录")
+        _ensure_out_dir()
         wav = os.path.join(OUT_DIR, _wav_name())
         try:
             record_timed(args.seconds, wav)
@@ -624,6 +647,7 @@ def main():
 
     # 不预先删 asr_last.txt：录音失败时保住上一份有效结果（finish() 落盘是原子替换，
     # 不存在「读到写一半」；这份文件的语义是「最近一次成功转写」，2026-12-08 Neon 复审）
+    _ensure_out_dir()
     wav = os.path.join(OUT_DIR, _wav_name())
     if platform.system() == "Darwin" or sys.platform == "win32":
         # 双端统一体验：系统对话框「停止录音」按钮 + 本进程录音。
@@ -667,6 +691,7 @@ def main():
                     except (OSError, UnicodeDecodeError):
                         return None  # 竞态下被清掉/写坏：下一轮再读
 
+                done = False
                 try:
                     while time.time() < deadline:
                         out_txt = _read_result()
@@ -676,6 +701,7 @@ def main():
                             # 真转写可能以「ERROR:」开头，按前缀判会把成功当失败
                             if _result_failed(result_txt):
                                 raise SystemExit(1)
+                            done = True
                             return
                         if proc.poll() is not None:
                             # 「查无结果」和「子进程已退出」之间有竞态：刚落盘即退出要补读
@@ -684,6 +710,7 @@ def main():
                                 print(out_txt)
                                 if _result_failed(result_txt):
                                     raise SystemExit(1)
+                                done = True
                                 return
                             if _result_failed(result_txt):
                                 # 孤哨兵（第二十二轮三家共识）：子进程转写成功但
@@ -704,6 +731,16 @@ def main():
                         pass
                     raise SystemExit("❌ 等待录音窗口超时（约 8 分钟）")
                 finally:
+                    # 异常退出（Ctrl-C/意外）也要掐子进程（12-09 全量复审）：旧版只有
+                    # 超时路径 terminate，KeyboardInterrupt 会把占着麦克风的控制台
+                    # 兜底窗口留成孤儿，事后按回车还会重写出已被 finally 清理的
+                    # 结果残件；done=True 的正常返回点放子进程自然退（写盘已完成），
+                    # 其余退出路径子进程还活着就掐掉
+                    if not done and proc.poll() is None:
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
                     for _stale in (result_txt, result_txt + ".fail"):
                         try:
                             os.remove(_stale)

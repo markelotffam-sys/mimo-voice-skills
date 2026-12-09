@@ -114,12 +114,19 @@ def synth(text, out_path, voice=None, style=None):
             # 响应体截断/断流时 e.read() 自己抛异常，兄弟 except 接不住（第二十一轮
             # DS 小6）：详情读不到给占位，HTTP 状态码仍然报出来
             detail = "（错误响应体读取失败）"
+        # 错误回显可能把 Authorization 头/Key 原样吐回来（12-09 DeepSeek L5）：
+        # 与 ValueError 分支同口径收掉，禁止打印 Key 的承诺覆盖所有分支
+        if (key and key in detail) or "bearer" in detail.lower() or "header" in detail.lower():
+            detail = "（错误详情疑似含 API Key，已省略）"
         hint = ""
         if e.code == 401:
             hint = "\n   → Key 无效或网关不匹配：检查 setup.py 里配置的 Key 与网关"
         raise SystemExit(f"❌ API 请求失败 HTTP {e.code}：{detail}{hint}")
     except urllib.error.URLError as e:
-        raise SystemExit(f"❌ 网络错误：{e.reason}")
+        reason = str(e.reason)
+        if (key and key in reason) or "bearer" in reason.lower() or "header" in reason.lower():
+            reason = "（错误详情疑似含 API Key，已省略）"
+        raise SystemExit(f"❌ 网络错误：{reason}")
     except UnicodeEncodeError as e:  # 必须在 ValueError 前
         # Key 含中文时 Bearer 头编码失败；网关地址含非 ASCII 时 URL 编码失败是同一
         # 异常——分开报（第二十一轮 DS 小7）：错怪 Key 会把用户带去改 Key。
@@ -250,7 +257,11 @@ def play(path):
             # 用环境变量可彻底避免空格/中文/引号等路径解析问题。
             env = os.environ.copy()
             env["MIMO_PLAY_WAV"] = path
-            ps = ("$p = New-Object System.Media.SoundPlayer $env:MIMO_PLAY_WAV; $p.Play(); "
+            # Load() 先同步加载完再 Play+计时（12-09 全量复审）：Play 的加载是异步的，
+            # 低配机/大 wav 下加载耗时超 2 秒余量就把尾音掐掉；PlaySync 在隐藏窗口
+            # 会挂死（见函数 docstring），仍走 Play+Sleep，只把加载挪到计时之前
+            ps = ("$p = New-Object System.Media.SoundPlayer $env:MIMO_PLAY_WAV; $p.Load(); "
+                  "$p.Play(); "
                   f"Start-Sleep -Seconds {int(dur) + 2}")
             if _popen(
                     ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
@@ -334,6 +345,13 @@ def prune_old(keep=None):
             # abspath 不解符号链接（asr --file 传链接名时原音频会被当缓存删掉），
             # macOS NFD/NFC 形态也会串——realpath 对比 + samefile 兜底（硬链接/
             # Unicode 形态差异）。SKILL.md「原文件只在当次清理里跳过」按此口径
+            # ——跳过删除但额度照计（12-09 全量复审）：只 continue 不记账，keep
+            # 文件不进 dead_n/dead_sz，「最多 30 个/100MB」封顶会稳定超额一个
+            try:
+                dead_sz += os.path.getsize(p)
+                dead_n += 1
+            except OSError:
+                pass
             continue
         try:
             mtime = os.path.getmtime(p)

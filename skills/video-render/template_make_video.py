@@ -6,15 +6,23 @@
 import json
 import os
 import platform
+import sys
 import wave
 
 from PIL import Image, ImageDraw, ImageFont
+
+# Windows GBK 控制台打印 ❌/✅ 会 UnicodeEncodeError（12-09 全量复审）：无论调用方
+# shell 有没有设 PYTHONUTF8=1，进程内先把 stdout/stderr 收成 UTF-8（失败不影响主流程）
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 W, H = 1920, 1080
 FPS = 24
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FRAME_DIR = os.path.join(ROOT, "frames")
-os.makedirs(FRAME_DIR, exist_ok=True)
 
 BG = (15, 23, 42)
 PANEL = (30, 41, 59)
@@ -31,9 +39,13 @@ def _pick_fonts():
             ("/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/STHeiti Light.ttc"),
         ]
     elif sys_name == "Windows":
+        # 字体目录跟 %WINDIR% 走（12-09 全量复审）：写死 C:/Windows 在 Windows 装到
+        # 别的盘/目录的机器上会全落空；WINDIR 缺失时用 SystemRoot 别名兜底
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or "C:/Windows"
+        fdir = os.path.join(windir, "Fonts")
         candidates = [
-            ("C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc"),
-            ("C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simsun.ttc"),
+            (os.path.join(fdir, "msyhbd.ttc"), os.path.join(fdir, "msyh.ttc")),
+            (os.path.join(fdir, "simhei.ttf"), os.path.join(fdir, "simsun.ttc")),
         ]
     else:
         candidates = [
@@ -47,16 +59,26 @@ def _pick_fonts():
     for bold_p, reg_p in candidates:
         if os.path.exists(bold_p) and os.path.exists(reg_p):
             return bold_p, reg_p
-    return candidates[0]
+    # 全都没命中不 `return candidates[0]` 假装成功（12-09 全量复审）：旧版把不存在的
+    # 路径当结果，到 font() 才炸「cannot open resource」裸 OSError，看不出是缺字体；
+    # 返回 None 哨兵，font() 首次使用时给安装指引（导入不掀桌，测试可先 import 再跳过）
+    return None, None
 
 
 F_BOLD, F_REG = _pick_fonts()
 
 font_cache = {}
 def font(path, size):
+    if path is None:
+        raise SystemExit("❌ 找不到中文字体，请先安装：Windows=微软雅黑（msyh）、"
+                         "macOS=苹方（PingFang）或 STHeiti、Linux=Noto Sans CJK / 文泉驿，"
+                         "装完重跑")
     key = (path, size)
     if key not in font_cache:
-        font_cache[key] = ImageFont.truetype(path, size)
+        try:
+            font_cache[key] = ImageFont.truetype(path, size)
+        except OSError:
+            raise SystemExit(f"❌ 中文字体加载失败：{path}\n   请确认字体文件完整（或改用其他中文字体）")
     return font_cache[key]
 
 def mix(c1, c2, t):
@@ -65,6 +87,8 @@ def mix(c1, c2, t):
 
 # ---------------- 场景定义（复制后替换为你的主题与旁白） ----------------
 # appear: 该元素在场景内第几秒开始淡入
+# pipeline 场景：阶段名写进 ("pipe", [...]) 的列表、底部注脚写 note=（渲染分支不再
+# 硬编码，12-09 全量复审）；li/阶段多了布局自动收紧行距缩方框，不出画、不用改坐标
 SCENES = [
     dict(kind="title", dur_extra=1.2,
          narration="这里放你的项目主标题与一句话简介，控制在十到二十五字。",
@@ -83,10 +107,11 @@ SCENES = [
          ]),
     dict(kind="pipeline",
          narration="概括整体工作流：分四步依次执行，每一步都有校验。",
+         note="每一步都有校验，失败即报错，不静默",
          items=[
             (0.3, ("h", "核心流程")),
             (1.0, ("slogan", "把复杂流程拆成清晰可控的四个阶段")),
-            (2.6, ("pipe", None)),
+            (2.6, ("pipe", ["导出", "清洗", "写入", "校验"])),
          ]),
     dict(kind="step", num="01", name="步骤一",
          narration="介绍第一步做什么，以及关键设计亮点。",
@@ -133,26 +158,46 @@ def _api_conf():
     key = os.environ.get("MIMO_API_KEY", "").strip()
     cfg = {}
     try:
-        with open(os.path.expanduser("~/.config/mimo-tts/config.json"), encoding="utf-8") as f:
+        with open(os.path.expanduser("~/.config/mimo-tts/config.json"), encoding="utf-8-sig") as f:
             cfg = json.load(f)
     except Exception:
         pass
+    if not isinstance(cfg, dict):
+        # config.json 被手改成数组/字符串时 .get 会 AttributeError（12-09 全量复审）：
+        # 按「没配」走环境变量/Key 文件兜底，别掀桌
+        cfg = {}
     base = base or str(cfg.get("api_base") or "").strip().rstrip("/") or "https://api.xiaomimimo.com/v1"
     if not key:
         key = str(cfg.get("api_key") or "").strip()
     if not key:
         try:
-            with open(os.path.expanduser("~/.config/mimo-tts/mimo_key.txt"), encoding="utf-8") as f:
+            with open(os.path.expanduser("~/.config/mimo-tts/mimo_key.txt"), encoding="utf-8-sig") as f:
                 key = f.read().strip()
         except OSError:
             key = ""
     if not key:
         raise SystemExit("❌ 找不到 API Key：请先运行 mimo-voice 的 setup.py 完成配置")
+    if any(c in key for c in "\r\n\x00"):
+        # CRLF/NUL 混进 Key 会拼出非法 Authorization 头（\r\n 即头注入）（12-09 全量
+        # 复审）：http.client 的 ValueError 会把请求头原文拼进报错、Key 随之漏出——
+        # 在源头拦下，与 mimo-voice/tts.py「禁止打印 Key」同口径
+        raise SystemExit("❌ API Key 含换行/NUL 字符（疑似粘贴进了多余内容），请重新复制")
     return base + "/chat/completions", key
+
+def _scrub(msg, key):
+    """报错文案里的 Key 抹掉（禁止打印 Key，DeepSeek L5）：网关/代理的错误回显
+    可能把 Authorization 头原样吐回来，ValueError 之外的分支同样要过这道——
+    命中 Key 原文或 bearer/header 语境就整段收掉，与 mimo-voice/tts.py 同口径。"""
+    s = str(msg)
+    if (key and key in s) or "bearer" in s.lower() or "header" in s.lower():
+        return "（错误详情疑似含 API Key，已省略）"
+    return s
+
 
 def tts(text, wav_path):
     import base64
-    import json
+    import http.client
+    import urllib.error
     import urllib.request
     url, key = _api_conf()
     body = {
@@ -163,16 +208,47 @@ def tts(text, wav_path):
         ],
         "audio": {"format": "wav", "voice": VOICE},
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=120) as r:
-        d = json.load(r)
-    audio = base64.b64decode(d["choices"][0]["message"]["audio"]["data"])
-    with open(wav_path, "wb") as f:
-        f.write(audio)
+    try:
+        # ensure_ascii=True（同 mimo-voice/tts.py 口径）：body 里的孤立代理字符在
+        # ensure_ascii=False 下 encode("utf-8") 抛 UnicodeEncodeError，会被下面的
+        # except 误报成「Key 编码问题」；转义后 body 只含 ASCII，报错才对得上
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=True).encode("utf-8"),
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except (OSError, ValueError, http.client.HTTPException):
+            detail = "（响应体读取失败）"
+        raise SystemExit(f"❌ API 请求失败 HTTP {e.code}：{_scrub(detail, key)}")
+    except urllib.error.URLError as e:
+        raise SystemExit(f"❌ 网络错误：{_scrub(e.reason, key)}")
+    except ValueError as e:  # 含 UnicodeEncodeError（Key/URL 含中文）与非法请求头
+        # 某些 ValueError（如 http.client 拒绝非法请求头）会把请求头原文拼进报错，
+        # 而 Bearer 里就是 Key——命中就把详情收掉（同 mimo-voice/tts.py，禁止打印 Key）
+        raise SystemExit(f"❌ 请求构造失败（Key/网关地址疑似含中文、换行或缺协议头）：{_scrub(e, key)}")
+    except OSError as e:  # 含 TimeoutError / 断流
+        raise SystemExit(f"❌ 网络读取失败：{_scrub(e, key)}")
+    try:
+        d = json.loads(raw.decode("utf-8-sig", "replace"))
+    except (ValueError, TypeError):
+        # HTTP 200 但不是 JSON（代理错误页/网关页面）：给前 300 字而不是裸 traceback
+        raise SystemExit(f"❌ API 返回的不是 JSON（前 300 字）：{_scrub(raw[:300], key)!r}")
+    try:
+        audio = base64.b64decode(d["choices"][0]["message"]["audio"]["data"])
+    except (KeyError, IndexError, TypeError):
+        raise SystemExit(f"❌ API 返回缺少音频数据：{_scrub(json.dumps(d, ensure_ascii=False)[:300], key)}")
+    except ValueError as e:  # base64 解码失败（binascii.Error 是 ValueError 子类）
+        raise SystemExit(f"❌ 返回的音频数据不是合法 base64：{e}")
+    try:
+        with open(wav_path, "wb") as f:
+            f.write(audio)
+    except OSError as e:
+        raise SystemExit(f"❌ 音频文件写入失败 {wav_path}：{e}")
 
 def wav_duration(path):
     with wave.open(path, "rb") as w:
@@ -209,6 +285,16 @@ def render_frame(scene, t, gtime, gtotal):
                 fade_text(draw, (W // 2, 640), txt, font(F_REG, 48), MUTED, a, anchor="mm")
 
     elif kind == "problem":
+        # y 按 li 序号递推、结论框跟在最后一条 li 后落位（12-09 全量复审）：旧版拿
+        # items 全表下标 *130 定 y，中间插一条非 li 元素就错位、li 多于两条直接压到
+        # 结论框上；.index() 重复元素还会取错序号
+        n_li = sum(1 for it in scene["items"] if it[1][0] == "li")
+        # 行距自动收紧（DeepSeek L4）：结论框跟最后一条 li 下推，li 多时按剩余空间
+        # 缩行距，结论框不出画（1080 高、底部留 80）；≤3 条维持 130 原布局不变
+        li_sp = 130
+        if n_li > 1 and 380 + (n_li - 1) * 130 + 290 + 80 > H:
+            li_sp = max(60, (H - 380 - 290 - 80) // (n_li - 1))
+        li_idx = -1
         for appear, (k, txt) in scene["items"]:
             a = A(appear)
             if k == "h":
@@ -216,12 +302,12 @@ def render_frame(scene, t, gtime, gtotal):
                 if a > 0:
                     draw.line([160, 280, 160 + int(320 * clamp01(a)), 280], fill=ACCENT, width=6)
             elif k == "li":
-                fade_text(draw, (200, 380 + scene["items"].index((appear, (k, txt))) * 130),
-                          "•", font(F_BOLD, 48), ACCENT, a)
-                fade_text(draw, (270, 380 + scene["items"].index((appear, (k, txt))) * 130),
-                          txt, font(F_REG, 48), FG, a)
+                li_idx += 1
+                y = 380 + li_idx * li_sp
+                fade_text(draw, (200, y), "•", font(F_BOLD, 48), ACCENT, a)
+                fade_text(draw, (270, y), txt, font(F_REG, 48), FG, a)
             elif k == "root":
-                yy = 800
+                yy = min(380 + max(n_li - 1, 0) * li_sp + 290, H - 110)
                 if a > 0:
                     draw.rectangle([160, yy - 30, 160 + int(1600 * min(1, a)), yy + 70],
                                    fill=mix(BG, PANEL, a))
@@ -235,9 +321,17 @@ def render_frame(scene, t, gtime, gtotal):
             elif k == "slogan":
                 fade_text(draw, (W // 2, 320), txt, font(F_REG, 46), MUTED, a, anchor="mm")
             elif k == "pipe":
-                labels = ["导出", "清洗", "写入", "校验"]
+                # 阶段名与底部注脚来自 SCENES（12-09 全量复审）：旧版在渲染分支硬编码
+                # ["导出","清洗","写入","校验"] 与注脚文案，模板改主题忘了改这里就图文不符
+                labels = txt or []
                 bw, bh, gap = 280, 150, 120
-                total = len(labels) * bw + (len(labels) - 1) * gap
+                total = len(labels) * bw + max(len(labels) - 1, 0) * gap
+                if total > W - 80:
+                    # 阶段太多等比缩到画布内（DeepSeek L4）：6 个阶段旧版 total=2280
+                    # 直接画出画布、静默裁切
+                    scale = (W - 80) / total
+                    bw, gap = int(bw * scale), int(gap * scale)
+                    total = len(labels) * bw + max(len(labels) - 1, 0) * gap
                 x0 = (W - total) // 2
                 for i, lab in enumerate(labels):
                     la = A(appear + i * 0.7)
@@ -254,8 +348,9 @@ def render_frame(scene, t, gtime, gtotal):
                         draw.polygon([(ax, y + bh // 2 - 18), (ax + 60, y + bh // 2),
                                       (ax, y + bh // 2 + 18)],
                                      fill=mix(BG, MUTED, aa))
-                fade_text(draw, (W // 2, 780), "每一步都有校验，失败即报错，不静默",
-                          font(F_REG, 40), MUTED, A(appear + 3.2), anchor="mm")
+                if scene.get("note"):
+                    fade_text(draw, (W // 2, 780), scene["note"],
+                              font(F_REG, 40), MUTED, A(appear + 3.2), anchor="mm")
 
     elif kind == "step":
         num, name = scene["num"], scene["name"]
@@ -278,7 +373,19 @@ def render_frame(scene, t, gtime, gtotal):
                 fade_text(draw, (300, y + 4), txt, font(F_REG, 48), FG, a)
 
     elif kind == "usage":
-        cmds = [it for it in scene["items"] if it[1][0] == "cmd"]
+        # y 递推同 problem（12-09 全量复审）：旧版所有 li 固定画在 y=370，两条以上
+        # 直接叠印；命令块起点跟在最后一条 li 后动态落位，.index() 重复元素取错序号
+        # 也一并消掉
+        n_li = sum(1 for it in scene["items"] if it[1][0] == "li")
+        n_cmd = sum(1 for it in scene["items"] if it[1][0] == "cmd")
+        # 行距自动收紧（DeepSeek L4）：li+cmd 总行超出画布就缩行距，命令框不出画；
+        # 典型两三条 li+两条 cmd 总行不超 630px，维持 90/112 原布局不变
+        li_sp, cmd_sp = 90, 112
+        if n_li * 90 + n_cmd * 112 > H - 370 - 80:
+            li_sp = max(50, (H - 370 - 80) // max(n_li + n_cmd, 1))
+            cmd_sp = max(70, li_sp + 22)
+        li_idx = -1
+        cmd_idx = -1
         for appear, (k, txt) in scene["items"]:
             a = A(appear)
             if k == "h":
@@ -286,11 +393,13 @@ def render_frame(scene, t, gtime, gtotal):
                 if a > 0:
                     draw.line([160, 280, 160 + int(320 * clamp01(a)), 280], fill=ACCENT, width=6)
             elif k == "li":
-                fade_text(draw, (220, 370), "•", font(F_BOLD, 52), ACCENT, a)
-                fade_text(draw, (300, 374), txt, font(F_REG, 48), FG, a)
+                li_idx += 1
+                y = 370 + li_idx * li_sp
+                fade_text(draw, (220, y), "•", font(F_BOLD, 52), ACCENT, a)
+                fade_text(draw, (300, y + 4), txt, font(F_REG, 48), FG, a)
             elif k == "cmd":
-                i = cmds.index((appear, (k, txt)))
-                y = 500 + i * 112
+                cmd_idx += 1
+                y = 370 + n_li * li_sp + 40 + cmd_idx * cmd_sp
                 if a > 0:
                     draw.rounded_rectangle([220, y - 14, 220 + int(1480 * min(1, a)), y + 74],
                                            radius=12, fill=mix(BG, PANEL, a))
@@ -315,6 +424,14 @@ def render_frame(scene, t, gtime, gtotal):
 
 # ---------------- 主流程 ----------------
 def main():
+    # frames/ 只在真跑渲染时才建（12-09 全量复审）：原来在模块级 makedirs，测试 import
+    # 模板就会在仓库里留下 frames/ 目录
+    os.makedirs(FRAME_DIR, exist_ok=True)
+    if not SCENES:
+        raise SystemExit("❌ SCENES 为空：至少要有一个场景")
+    # 字体预检（DeepSeek L4）：缺字体/字体坏的报错提前到 1/3 TTS 合成之前——
+    # 否则全量旁白烧完 API 调用才在 2/3 渲染掀桌，白烧钱白等
+    font(F_REG, 12)
     print("== 1/3 生成旁白 ==")
     scene_info = []  # (n_frames, wav_path, pad_to_len)
     for i, sc in enumerate(SCENES):
@@ -363,6 +480,15 @@ def main():
             scene_len = n_frames / FPS
             out.writeframes(silence)
             with wave.open(wav, "rb") as w:
+                # 各场景 WAV 参数必须与首场景一致（12-09 全量复审）：网关可能对不同
+                # 句子返回不同采样率/声道，直接首尾拼会静默变速变调——先对表，不一致
+                # 就点名报错，别出一条听感诡异的成片
+                if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != \
+                        (params.nchannels, params.sampwidth, params.framerate):
+                    raise SystemExit(f"❌ scene {i:02d} 音频参数与首个场景不一致"
+                                     f"（{(w.getnchannels(), w.getsampwidth(), w.getframerate())}"
+                                     f" vs {(params.nchannels, params.sampwidth, params.framerate)}），"
+                                     "无法拼接")
                 out.writeframes(w.readframes(w.getnframes()))
             used = 0.35 + d
             pad_s = scene_len - used
